@@ -21,6 +21,7 @@ interface ControlDockProps {
   curtainsClosed: boolean;
   audioEnabled: boolean;
   collapsed: boolean;
+  showAddPage?: boolean;
   onSelectSpread: (spread: number) => void;
   onPrev: () => void;
   onNext: () => void;
@@ -93,6 +94,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   curtainsClosed,
   audioEnabled,
   collapsed,
+  showAddPage = false,
   onSelectSpread,
   onPrev,
   onNext,
@@ -120,7 +122,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     <div
       className="fixed bottom-0 md:bottom-4 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center pointer-events-none px-2 md:px-0"
       style={{
-        width: 'min(1140px, 100vw)',
+        width: showAddPage ? 'min(1140px, 100vw)' : 'min(980px, 100vw)',
         paddingBottom: 'max(0.45rem, env(safe-area-inset-bottom))',
       }}
     >
@@ -292,15 +294,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 <SunMedium className="w-4 h-4" aria-hidden="true" />
               </button>
 
-              <button
-                type="button"
-                disabled={collapsed}
-                onClick={onOpenAddModal}
-                aria-label="Добавить страницу"
-                className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#281e19] active:bg-[#382922] text-[#ede3d5] transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[#d4ad5a]"
-              >
-                <ImagePlus className="w-4 h-4 text-[#95c623]" aria-hidden="true" />
-              </button>
+              {showAddPage && (
+                <button
+                  type="button"
+                  disabled={collapsed}
+                  onClick={onOpenAddModal}
+                  aria-label="Добавить страницу"
+                  className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#281e19] active:bg-[#382922] text-[#ede3d5] transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[#d4ad5a]"
+                >
+                  <ImagePlus className="w-4 h-4 text-[#95c623]" aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -469,15 +473,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              disabled={collapsed}
-              onClick={onOpenAddModal}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[#281e19] hover:bg-[#342620] text-xs font-medium text-[#ede3d5] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#d4ad5a]"
-            >
-              <ImagePlus className="w-3.5 h-3.5 text-[#95c623]" aria-hidden="true" />
-              <span>Добавить страницу</span>
-            </button>
+            {showAddPage && (
+              <button
+                type="button"
+                disabled={collapsed}
+                onClick={onOpenAddModal}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[#281e19] hover:bg-[#342620] text-xs font-medium text-[#ede3d5] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#d4ad5a]"
+              >
+                <ImagePlus className="w-3.5 h-3.5 text-[#95c623]" aria-hidden="true" />
+                <span>Добавить страницу</span>
+              </button>
+            )}
           </div>
         </div>
       </nav>

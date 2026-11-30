@@ -30,6 +30,13 @@ export default function App() {
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
+  const canEditPages = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('edit') === '1',
+    [],
+  );
+
   const spreadMetas = useMemo(() => buildSpreadMetas(leaves), [leaves]);
   const activeMeta = spreadMetas[currentSpread] ?? spreadMetas[0];
 
@@ -240,6 +247,7 @@ export default function App() {
         curtainsClosed={curtainsClosed}
         audioEnabled={audioEnabled}
         collapsed={hudCollapsed}
+        showAddPage={canEditPages}
         onSelectSpread={handleSelectSpread}
         onPrev={handlePrev}
         onNext={handleNext}
@@ -248,18 +256,22 @@ export default function App() {
         onToggleCurtains={handleToggleCurtains}
         onToggleAudio={handleToggleAudio}
         onToggleCollapsed={() => setHudCollapsed((prev) => !prev)}
-        onOpenAddModal={() => setAddModalOpen(true)}
+        onOpenAddModal={() => {
+          if (canEditPages) setAddModalOpen(true);
+        }}
       />
 
-      {/* New Page & Photo Content Creator Modal */}
-      <AddContentModal
-        open={addModalOpen}
-        customLeaves={customLeaves}
-        onClose={() => setAddModalOpen(false)}
-        onCreateLeaf={handleCreateCustomLeaf}
-        onJumpToSpread={handleSelectSpread}
-        onRemoveCustomLeaf={handleRemoveCustomLeaf}
-      />
+      {/* New Page & Photo Content Creator Modal (hidden for guests) */}
+      {canEditPages && (
+        <AddContentModal
+          open={addModalOpen}
+          customLeaves={customLeaves}
+          onClose={() => setAddModalOpen(false)}
+          onCreateLeaf={handleCreateCustomLeaf}
+          onJumpToSpread={handleSelectSpread}
+          onRemoveCustomLeaf={handleRemoveCustomLeaf}
+        />
+      )}
     </main>
   );
 }
