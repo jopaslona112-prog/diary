@@ -1,0 +1,6 @@
+{
+  "name": "Дневник впечатлений — Интерактивная 3D-книга",
+  "description": "Интерактивная 3D-книга с реалистичным перелистыванием страниц, кинодневником и художественными коллажами.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

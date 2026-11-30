@@ -1,0 +1,932 @@
+import * as THREE from 'three';
+import { WINDOW_ROOM_BOUNDS } from './snowMath';
+
+export type ExteriorLightingMood = 'lamp' | 'daylight' | 'twilight';
+
+export interface ExteriorDioramaRig {
+  group: THREE.Group;
+  setMood: (mood: ExteriorLightingMood) => void;
+  update: (elapsedSec: number) => void;
+  disposables: Array<{ dispose: () => void }>;
+}
+
+const WINTER_VISTA_ASSET_URL = new URL(
+  '../assets/images/winter_courtyard_vista_1795998244381.jpg',
+  import.meta.url,
+).href;
+
+/**
+ * Paints a seamless 360-degree twilight winter sky dome texture whose horizon band matches
+ * the exact cobalt-indigo evening sky of the adapted Russian courtyard photo (#16386e).
+ */
+function createWinterSkyDomeTexture(mood: ExteriorLightingMood): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  paintSkyDomeCanvas(ctx, w, h, mood);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function paintSkyDomeCanvas(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  mood: ExteriorLightingMood,
+): void {
+  const stops =
+    mood === 'daylight'
+      ? {
+          zenith: '#4b6b96',
+          upper: '#6b8bb5',
+          mid: '#8aa7cc',
+          horizon: '#bccde0',
+          lower: '#9cb0c6',
+          cloud: 'rgba(235, 243, 252, 0.24)',
+        }
+      : mood === 'twilight'
+        ? {
+            zenith: '#090e26',
+            upper: '#141d48',
+            mid: '#232b64',
+            horizon: '#3c3c7a',
+            lower: '#2a2d54',
+            cloud: 'rgba(134, 146, 206, 0.14)',
+          }
+        : {
+            zenith: '#0a1938',
+            upper: '#102956',
+            mid: '#163870',
+            horizon: '#204b8a',
+            lower: '#35547a',
+            cloud: 'rgba(138, 174, 224, 0.16)',
+          };
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0.0, stops.zenith);
+  grad.addColorStop(0.28, stops.upper);
+  grad.addColorStop(0.46, stops.mid);
+  grad.addColorStop(0.56, stops.horizon);
+  grad.addColorStop(1.0, stops.lower);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft painterly nocturnal winter cloud wisps in the upper hemisphere (radial gradients for instant rendering)
+  ctx.save();
+  for (let i = 0; i < 18; i++) {
+    const cx = (i * 173 + 60) % w;
+    const cy = h * (0.14 + ((i * 37) % 30) / 100);
+    const rx = 90 + (i % 4) * 38;
+    const ry = 22 + (i % 3) * 10;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const cg = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+    cg.addColorStop(0, stops.cloud);
+    cg.addColorStop(0.55, stops.cloud);
+    cg.addColorStop(1, 'rgba(138, 174, 224, 0)');
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // Faint winter stars high near the zenith (visible when tilting camera upward)
+  if (mood !== 'daylight') {
+    for (let i = 0; i < 95; i++) {
+      const sx = (i * 211 + 31) % w;
+      const sy = (i * 71 + 17) % Math.floor(h * 0.42);
+      const r = 0.7 + (i % 3) * 0.45;
+      ctx.fillStyle = `rgba(232, 242, 255, ${0.22 + (i % 4) * 0.14})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+/**
+ * Generates a lush snow-covered Russian courtyard ground texture with cool twilight-blue
+ * snowdrift shadows, crisp snow sparkle, a soft trodden path, and warm golden lantern light pools.
+ */
+function createCourtyardSnowGroundTexture(anisotropy: number): THREE.CanvasTexture {
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Base winter twilight snow gradient (brighter misty snow toward distance, deeper cool snow close to wall)
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, size);
+  baseGrad.addColorStop(0.0, '#6a86b0');
+  baseGrad.addColorStop(0.32, '#8da7cc');
+  baseGrad.addColorStop(0.68, '#7591b8');
+  baseGrad.addColorStop(1.0, '#4f688d');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Soft sculpted snowdrift shadows & bright sunlit/moonlit crests (radial gradients, zero filter stall)
+  ctx.save();
+  for (let i = 0; i < 28; i++) {
+    const cx = (i * 197 + 45) % size;
+    const cy = (i * 139 + 80) % size;
+    const rx = 108 + (i % 4) * 46;
+    const ry = 38 + (i % 3) * 20;
+    const angle = ((i % 5) - 2) * 0.12;
+    const isHighlight = i % 2 === 0;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.scale(1, ry / rx);
+    const dg = ctx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx);
+    dg.addColorStop(0, isHighlight ? 'rgba(198, 218, 242, 0.28)' : 'rgba(44, 66, 102, 0.24)');
+    dg.addColorStop(0.55, isHighlight ? 'rgba(198, 218, 242, 0.14)' : 'rgba(44, 66, 102, 0.12)');
+    dg.addColorStop(1, isHighlight ? 'rgba(198, 218, 242, 0)' : 'rgba(44, 66, 102, 0)');
+    ctx.fillStyle = dg;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // Warm golden courtyard lantern light pools matching the photo's warm amber glow on fresh snow
+  const glowPools: Array<{ x: number; y: number; r: number; alpha: number }> = [
+    { x: size * 0.62, y: size * 0.68, r: size * 0.28, alpha: 0.56 },
+    { x: size * 0.36, y: size * 0.64, r: size * 0.24, alpha: 0.42 },
+    { x: size * 0.52, y: size * 0.52, r: size * 0.22, alpha: 0.28 },
+  ];
+  for (const p of glowPools) {
+    const lg = ctx.createRadialGradient(p.x, p.y, 12, p.x, p.y, p.r);
+    lg.addColorStop(0, `rgba(255, 224, 168, ${p.alpha})`);
+    lg.addColorStop(0.45, `rgba(246, 194, 128, ${p.alpha * 0.52})`);
+    lg.addColorStop(1, 'rgba(240, 180, 110, 0)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 0, size, size);
+  }
+
+  // Subtle snow crystal grain
+  for (let i = 0; i < 8500; i++) {
+    const px = (i * 131) % size;
+    const py = (i * 257) % size;
+    ctx.fillStyle =
+      i % 3 === 0 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(62, 86, 124, 0.10)';
+    ctx.fillRect(px, py, 2, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+/**
+ * Loads the adapted 16:9 courtyard apartment photo onto a feathered canvas so its top sky
+ * melts invisibly into the 360 sky dome, its snowy bottom melts onto the 3D snow ground,
+ * and its outer flanks blend smoothly into winter twilight mist.
+ */
+function createFeatheredVistaTexture(
+  anisotropy: number,
+  onReady?: () => void,
+): THREE.CanvasTexture {
+  const w = 1280;
+  const h = 720;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    // Soft perimeter feathering so sky, ground, and outer edges blend seamlessly with zero hard border
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+
+    const vMask = ctx.createLinearGradient(0, 0, 0, h);
+    vMask.addColorStop(0.0, 'rgba(0,0,0,0)');
+    vMask.addColorStop(0.14, 'rgba(0,0,0,1)');
+    vMask.addColorStop(0.84, 'rgba(0,0,0,1)');
+    vMask.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = vMask;
+    ctx.fillRect(0, 0, w, h);
+
+    const hMask = ctx.createLinearGradient(0, 0, w, 0);
+    hMask.addColorStop(0.0, 'rgba(0,0,0,0)');
+    hMask.addColorStop(0.06, 'rgba(0,0,0,1)');
+    hMask.addColorStop(0.94, 'rgba(0,0,0,1)');
+    hMask.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = hMask;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.restore();
+
+    tex.needsUpdate = true;
+    onReady?.();
+  };
+  img.src = WINTER_VISTA_ASSET_URL;
+
+  return tex;
+}
+
+/**
+ * Builds a sculpted 3D relief + concave panoramic geometry for the distant apartment building
+ * backdrop: pulls the tall left spruce tree slightly forward in Z, gives subtle balcony depth,
+ * and sweeps the lower snow ground gently toward the 3D courtyard floor.
+ */
+function createReliefCourtyardGeometry(
+  width: number,
+  height: number,
+  curveDepth: number,
+): THREE.PlaneGeometry {
+  const geo = new THREE.PlaneGeometry(width, height, 48, 24);
+  const pos = geo.attributes.position;
+  const halfW = width * 0.5;
+  const halfH = height * 0.5;
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const u = x / width + 0.5; // 0 left .. 1 right
+    const vTop = 0.5 - y / height; // 0 top .. 1 bottom
+    const nx = x / halfW;
+
+    // Concave panoramic enclosure curving gently forward at outer flanks
+    let z = nx * nx * curveDepth;
+
+    // 3D depth relief: pull the tall evergreen spruce tree silhouette (u ~ 0.30) forward in Z
+    const treeDx = (u - 0.305) / 0.11;
+    const treeDy = (vTop - 0.44) / 0.30;
+    const treeMask = Math.exp(-(treeDx * treeDx + treeDy * treeDy));
+    z += treeMask * 0.52;
+
+    // Subtle 3D balcony bay relief across the brick apartment facade (vTop in 0.36..0.72)
+    if (vTop > 0.34 && vTop < 0.72 && u > 0.36 && u < 0.94) {
+      const facadeMask = Math.sin(((vTop - 0.34) / 0.38) * Math.PI);
+      const bayWave = Math.max(0, Math.sin((u - 0.42) * Math.PI * 6.5));
+      z += facadeMask * bayWave * 0.14;
+    }
+
+    // Lower courtyard snow curves gently forward to kiss the horizontal 3D courtyard snow floor
+    if (vTop > 0.72) {
+      const groundT = (vTop - 0.72) / 0.28;
+      z += groundT * groundT * 0.85;
+    }
+
+    // Subtle roof-ridge angle receding softly into twilight sky
+    if (vTop < 0.32 && y > halfH * 0.36) {
+      const skyT = (0.32 - vTop) / 0.32;
+      z -= skyT * 0.22;
+    }
+
+    pos.setZ(i, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Generates a soft glowing radial sprite texture for distant warm/magenta window blooms and streetlamp halo.
+ */
+function createSoftBloomTexture(innerHex: string, midHex: string): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+  g.addColorStop(0.0, innerHex);
+  g.addColorStop(0.35, midHex);
+  g.addColorStop(1.0, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Generates a soft depth-blurred winter mist veil sitting mid-courtyard between the building and snow.
+ */
+function createDepthMistTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const mist = ctx.createLinearGradient(0, 0, 0, h);
+  mist.addColorStop(0.0, 'rgba(26, 56, 104, 0.0)');
+  mist.addColorStop(0.42, 'rgba(38, 70, 118, 0.08)');
+  mist.addColorStop(0.76, 'rgba(136, 168, 208, 0.20)');
+  mist.addColorStop(1.0, 'rgba(196, 214, 238, 0.30)');
+  ctx.fillStyle = mist;
+  ctx.fillRect(0, 0, w, h);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Paints a soft, organic, snow-laden evergreen spruce tree silhouette with feathery drooping
+ * pine needles and subtle twilight snow highlights (no sharp geometric cone triangles).
+ */
+function createOrganicSpruceTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 768;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const cx = w * 0.5;
+  ctx.save();
+
+  // Subtle dark pine trunk at lower center
+  ctx.fillStyle = 'rgba(22, 20, 22, 0.92)';
+  ctx.fillRect(cx - 11, h * 0.72, 22, h * 0.28);
+
+  // Layered feathery organic evergreen boughs with soft radial edges (fast single-pass Canvas2D)
+  const drawSoftTuft = (
+    tx: number,
+    ty: number,
+    rx: number,
+    ry: number,
+    rot: number,
+    r: number,
+    g: number,
+    b: number,
+    alpha: number,
+  ) => {
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(rot);
+    ctx.scale(1, ry / Math.max(1, rx));
+    const tg = ctx.createRadialGradient(0, 0, rx * 0.15, 0, 0, rx);
+    tg.addColorStop(0, `rgba(${r},${g},${b},${alpha})`);
+    tg.addColorStop(0.68, `rgba(${r},${g},${b},${alpha * 0.78})`);
+    tg.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    ctx.fillStyle = tg;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  const layers = 26;
+  for (let i = 0; i < layers; i++) {
+    const t = i / (layers - 1);
+    const y = h * (0.06 + t * 0.84);
+    const maxSpread = w * (0.04 + Math.pow(t, 0.86) * 0.42);
+    const tufts = 5 + Math.floor(t * 7);
+
+    for (let k = 0; k < tufts; k++) {
+      const frac = tufts > 1 ? k / (tufts - 1) - 0.5 : 0;
+      const jitterX = Math.sin(i * 3.7 + k * 2.1) * 12;
+      const jitterY = Math.cos(i * 2.3 + k * 4.1) * 8;
+      const bx = cx + frac * 2 * maxSpread + jitterX;
+      const by = y + Math.abs(frac) * (18 + t * 24) + jitterY;
+      const rx = 24 + t * 28 + (k % 3) * 6;
+      const ry = 12 + t * 12;
+
+      if (k % 2 === 0) {
+        drawSoftTuft(bx, by, rx, ry, frac * 0.45, 11, 23, 38, 0.92);
+      } else {
+        drawSoftTuft(bx, by, rx, ry, frac * 0.45, 17, 33, 52, 0.88);
+      }
+
+      // Delicate organic twilight snow dusting along upper needle ridges
+      if ((i * 3 + k) % 3 === 0 && t > 0.1) {
+        const snowJitterX = Math.cos(i * 5.1 + k * 3.3) * 14;
+        const snowJitterY = Math.sin(i * 4.3 + k * 1.9) * 5;
+        drawSoftTuft(
+          bx + snowJitterX * 0.55,
+          by - ry * 0.36 + snowJitterY,
+          rx * (0.85 + ((i + k) % 3) * 0.12),
+          ry * 0.34,
+          frac * 0.32,
+          164,
+          190,
+          224,
+          0.16 + (1 - t * 0.45) * 0.12,
+        );
+      }
+    }
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Builds a volumetric 3D snow-laden evergreen spruce tree using 3 intersecting angled
+ * painterly foliage planes so it reads lush, feathery, and truly 3D from every orbit angle.
+ */
+function create3DSnowSpruceTree(
+  height: number,
+  width: number,
+  spruceMat: THREE.Material,
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+): THREE.Group {
+  const tree = new THREE.Group();
+  const planeGeo = trackGeo(new THREE.PlaneGeometry(width, height));
+
+  for (const angle of [0, Math.PI / 3, (Math.PI * 2) / 3]) {
+    const card = new THREE.Mesh(planeGeo, spruceMat);
+    card.position.y = height * 0.5;
+    card.rotation.y = angle;
+    card.renderOrder = 2;
+    tree.add(card);
+  }
+
+  return tree;
+}
+
+/**
+ * Builds a classic Russian courtyard winter streetlamp (фонарь) with cast-iron post, curved
+ * bracket arm, glowing warm amber lantern head, snow cap, and soft volumetric bokeh halo.
+ */
+function create3DCourtyardStreetlamp(
+  height: number,
+  poleMat: THREE.Material,
+  snowMat: THREE.Material,
+  warmBloomTex: THREE.CanvasTexture,
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+  trackMat: <T extends THREE.Material>(m: T) => T,
+): { group: THREE.Group; bulbMat: THREE.MeshBasicMaterial; halo: THREE.Sprite } {
+  const group = new THREE.Group();
+
+  // Cast-iron tapered lamp post + base plinth
+  const plinth = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.11, 0.15, 0.55, 10)),
+    poleMat,
+  );
+  plinth.position.y = 0.275;
+  group.add(plinth);
+
+  const pole = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.045, 0.08, height, 10)),
+    poleMat,
+  );
+  pole.position.y = height * 0.5;
+  group.add(pole);
+
+  // Curved gooseneck arm reaching slightly inward toward the courtyard
+  const armCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, height - 0.05, 0),
+    new THREE.Vector3(-0.22, height + 0.24, 0.05),
+    new THREE.Vector3(-0.56, height + 0.18, 0.1),
+  ]);
+  const arm = new THREE.Mesh(
+    trackGeo(new THREE.TubeGeometry(armCurve, 14, 0.032, 8, false)),
+    poleMat,
+  );
+  group.add(arm);
+
+  // Lantern hood + snow cap + glowing amber glass globe
+  const lanternX = -0.58;
+  const lanternY = height + 0.12;
+  const lanternZ = 0.1;
+
+  const hood = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.18, 0.14, 12)),
+    poleMat,
+  );
+  hood.position.set(lanternX, lanternY + 0.07, lanternZ);
+  group.add(hood);
+
+  const hoodSnow = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.16, 0.08, 12)),
+    snowMat,
+  );
+  hoodSnow.position.set(lanternX, lanternY + 0.11, lanternZ);
+  group.add(hoodSnow);
+
+  const bulbMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffd588,
+      fog: false,
+    }),
+  );
+  const bulb = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.10, 12, 10)), bulbMat);
+  bulb.position.set(lanternX, lanternY - 0.02, lanternZ);
+  group.add(bulb);
+
+  const haloMat = trackMat(
+    new THREE.SpriteMaterial({
+      map: warmBloomTex,
+      color: 0xffba5c,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    }),
+  );
+  const halo = new THREE.Sprite(haloMat);
+  halo.position.set(lanternX, lanternY - 0.02, lanternZ + 0.08);
+  halo.scale.set(1.65, 1.65, 1);
+  group.add(halo);
+
+  return { group, bulbMat, halo };
+}
+
+/**
+ * Assembles the complete 360-enclosed, multi-depth 3D winter Russian courtyard diorama
+ * outside the panoramic study window: seamless sky dome, 3D undulating snowy courtyard floor,
+ * sculpted 3D snowbanks, 3D snow-laden spruce trees, glowing courtyard streetlamp,
+ * feathered 3D-relief apartment vista with luminous window blooms, mist veil, and exterior icicles.
+ */
+export function createExteriorCourtyardDiorama(
+  anisotropy: number,
+  onReady?: () => void,
+): ExteriorDioramaRig {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposables.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposables.push(m);
+    return m;
+  };
+  const trackTex = <T extends THREE.Texture>(t: T): T => {
+    disposables.push(t);
+    return t;
+  };
+
+  const {
+    windowLeftX,
+    windowRightX,
+    windowBottomY,
+    windowTopY,
+    windowGlassZ,
+    exteriorDiorama,
+  } = WINDOW_ROOM_BOUNDS;
+  const windowCenterX = (windowLeftX + windowRightX) * 0.5;
+  const windowW = windowRightX - windowLeftX;
+  const groundY = exteriorDiorama.groundY;
+
+  // 1. Seamless 360° Exterior Winter Twilight Sky Dome (guarantees ZERO top/bottom/side gaps at ANY camera tilt!)
+  const skyTex = trackTex(createWinterSkyDomeTexture('lamp'));
+  const skyMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: skyTex,
+      side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
+    }),
+  );
+  const skyDome = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(exteriorDiorama.skyDomeRadius, 32, 20)),
+    skyMat,
+  );
+  skyDome.position.set(windowCenterX, 1.2, windowGlassZ);
+  skyDome.renderOrder = -2;
+  group.add(skyDome);
+
+  // 2. Real 3D Horizontal Snow-Covered Courtyard Ground stretching directly from under our window wall to the far building
+  const groundDepth = Math.abs(exteriorDiorama.groundFarZ - exteriorDiorama.groundNearZ);
+  const groundGeo = trackGeo(new THREE.PlaneGeometry(exteriorDiorama.groundWidth, groundDepth, 44, 30));
+  groundGeo.rotateX(-Math.PI / 2);
+  const gPos = groundGeo.attributes.position;
+  for (let i = 0; i < gPos.count; i++) {
+    const gx = gPos.getX(i);
+    const gz = gPos.getZ(i);
+    // Gentle undulating 3D snowdrifts (slightly lower along center courtyard path, higher fluffy banks on sides)
+    const drift =
+      Math.sin(gx * 0.42 + gz * 0.35) * 0.18 +
+      Math.cos(gx * 0.88 - gz * 0.52) * 0.09 +
+      Math.sin(gz * 0.65) * 0.11;
+    const edgeBank = Math.min(1, Math.abs(gx) / 14) * 0.25;
+    gPos.setY(i, drift + edgeBank);
+  }
+  groundGeo.computeVertexNormals();
+
+  const groundTex = trackTex(createCourtyardSnowGroundTexture(anisotropy));
+  const groundMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xe6effc,
+      map: groundTex,
+      fog: false,
+    }),
+  );
+  const courtyardGround = new THREE.Mesh(groundGeo, groundMat);
+  courtyardGround.position.set(
+    windowCenterX,
+    groundY,
+    (exteriorDiorama.groundNearZ + exteriorDiorama.groundFarZ) * 0.5,
+  );
+  group.add(courtyardGround);
+
+  // 2b. Exterior dark snow-dusted brick wall directly below our window glass down to the snowy yard
+  // so looking straight down past the exterior snowdrift feels physically grounded in a 2nd-floor apartment
+  const outerBrickMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0x262d3d,
+      fog: false,
+    }),
+  );
+  const outerLowerWall = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(windowW + 4.0, Math.abs(windowBottomY - groundY) + 0.4)),
+    outerBrickMat,
+  );
+  outerLowerWall.position.set(
+    windowCenterX,
+    (windowBottomY + groundY) * 0.5,
+    windowGlassZ - 0.14,
+  );
+  group.add(outerLowerWall);
+
+  // 3. Feathered & 3D-Relief Curved Russian Apartment Building Vista seamlessly blended into sky & 3D snow ground
+  const vistaTex = trackTex(createFeatheredVistaTexture(anisotropy, onReady));
+  const vistaMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xf4f6fc,
+      map: vistaTex,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  const vistaPlane = new THREE.Mesh(
+    trackGeo(createReliefCourtyardGeometry(15.6, 8.78, 0.98)),
+    vistaMat,
+  );
+  vistaPlane.position.set(windowCenterX + 0.55, -0.96, exteriorDiorama.buildingZ);
+  vistaPlane.renderOrder = 0;
+  group.add(vistaPlane);
+
+  // 3b. Volumetric additive twilight glow halos over the apartment's warm amber windows & iconic magenta grow-lamp window
+  const warmBloomTex = trackTex(
+    createSoftBloomTexture('rgba(255, 226, 155, 0.92)', 'rgba(255, 178, 78, 0.34)'),
+  );
+  const magentaBloomTex = trackTex(
+    createSoftBloomTexture('rgba(255, 118, 240, 0.92)', 'rgba(224, 52, 212, 0.36)'),
+  );
+
+  const warmWindowHaloMat = trackMat(
+    new THREE.SpriteMaterial({
+      map: warmBloomTex,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    }),
+  );
+  const magentaHaloMat = trackMat(
+    new THREE.SpriteMaterial({
+      map: magentaBloomTex,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    }),
+  );
+
+  const windowBlooms: THREE.Sprite[] = [];
+  const addWindowBloom = (
+    u: number,
+    vTop: number,
+    scale: number,
+    mat: THREE.SpriteMaterial,
+  ) => {
+    const bx = windowCenterX + 0.55 + (u - 0.5) * 15.6;
+    const by = -0.96 + (0.5 - vTop) * 8.78;
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(bx, by, exteriorDiorama.buildingZ + 0.35);
+    sprite.scale.set(scale, scale, 1);
+    sprite.renderOrder = 1;
+    group.add(sprite);
+    windowBlooms.push(sprite);
+  };
+  // Aligned with the glowing amber balconies, iconic magenta phytolamp window, and warm right windows
+  addWindowBloom(0.48, 0.44, 1.35, warmWindowHaloMat);
+  addWindowBloom(0.48, 0.54, 1.15, warmWindowHaloMat);
+  addWindowBloom(0.715, 0.45, 1.25, magentaHaloMat);
+  addWindowBloom(0.81, 0.45, 1.25, warmWindowHaloMat);
+
+  // 4. Real 3D Midground Courtyard Architecture & Soft Painterly 3D Spruce Trees on the 3D Snow Floor
+  const spruceTex = trackTex(createOrganicSpruceTexture());
+  const spruceMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xe4eefb,
+      map: spruceTex,
+      transparent: true,
+      alphaTest: 0.08,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+    }),
+  );
+  const spruceSnowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xb7cde8,
+      fog: false,
+    }),
+  );
+  const ironPoleMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0x1a2230,
+      fog: false,
+    }),
+  );
+
+  // Left outer-flank painterly 3D snow-laden spruce tree (creates lush parallax during side orbits without obscuring window)
+  const leftSpruce = create3DSnowSpruceTree(6.2, 3.2, spruceMat, trackGeo);
+  leftSpruce.position.set(windowLeftX - 2.15, groundY - 0.06, -5.85);
+  group.add(leftSpruce);
+
+  // Right outer-flank painterly 3D snow-laden spruce tree framing extreme right orbit angles
+  const rightSpruce = create3DSnowSpruceTree(5.8, 3.0, spruceMat, trackGeo);
+  rightSpruce.position.set(windowRightX + 2.65, groundY - 0.06, -5.95);
+  group.add(rightSpruce);
+
+  // 3D Russian Courtyard Streetlamp (Фонарь) standing in the snowy yard casting golden light
+  const streetlamp = create3DCourtyardStreetlamp(
+    4.05,
+    ironPoleMat,
+    spruceSnowMat,
+    warmBloomTex,
+    trackGeo,
+    trackMat,
+  );
+  streetlamp.group.position.set(windowRightX + 0.86, groundY - 0.04, -5.35);
+  group.add(streetlamp.group);
+
+  // 3D Near-Courtyard Sculpted Snowbanks right below our window using the textured snow map (zero flat polygons!)
+  const snowbankMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xdbe8fa,
+      map: groundTex,
+      fog: false,
+    }),
+  );
+  const snowbankSpecs: Array<{ x: number; z: number; rx: number; ry: number; rz: number }> = [
+    { x: -1.1, z: -4.15, rx: 1.55, ry: 0.44, rz: 0.95 },
+    { x: 1.45, z: -4.45, rx: 1.95, ry: 0.36, rz: 1.05 },
+    { x: 3.65, z: -4.25, rx: 1.65, ry: 0.46, rz: 0.92 },
+    { x: -2.8, z: -4.85, rx: 1.45, ry: 0.52, rz: 1.1 },
+    { x: 0.35, z: -3.45, rx: 1.35, ry: 0.32, rz: 0.78 },
+  ];
+  const moundGeo = trackGeo(new THREE.SphereGeometry(1, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55));
+  for (const s of snowbankSpecs) {
+    const mound = new THREE.Mesh(moundGeo, snowbankMat);
+    mound.position.set(s.x, groundY - 0.04, s.z);
+    mound.scale.set(s.rx, s.ry, s.rz);
+    group.add(mound);
+  }
+
+  // Low snow-dusted wooden/iron courtyard railing strip stretching across the lower snowy yard
+  const railPostGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.52, 0.06));
+  for (let rx = -3.8; rx <= 5.8; rx += 1.6) {
+    const post = new THREE.Mesh(railPostGeo, ironPoleMat);
+    post.position.set(rx, groundY + 0.24, -4.65);
+    group.add(post);
+  }
+  const topRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(10.2, 0.05, 0.05)), ironPoleMat);
+  topRail.position.set(1.0, groundY + 0.46, -4.65);
+  group.add(topRail);
+  const railSnowCap = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(10.2, 0.045, 0.065)),
+    spruceSnowMat,
+  );
+  railSnowCap.position.set(1.0, groundY + 0.50, -4.65);
+  group.add(railSnowCap);
+
+  // 5. Mid-depth translucent atmospheric winter mist veil separating the building from the 3D trees & snow
+  const depthMistTex = trackTex(createDepthMistTexture());
+  const depthMistMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xd0e2fa,
+      map: depthMistTex,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  const depthMistPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(18.0, 8.4)), depthMistMat);
+  depthMistPlane.position.set(windowCenterX + 0.45, 0.25, -6.65);
+  depthMistPlane.renderOrder = 1;
+  group.add(depthMistPlane);
+
+  // 6. Near-field 3D delicate icy icicles hanging outside the upper transom bar for close-up parallax depth
+  const icicleMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xdbe9fb,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  const icicleCount = 15;
+  for (let i = 0; i < icicleCount; i++) {
+    const frac = (i + 0.5) / icicleCount;
+    const ix = windowLeftX + 0.28 + frac * (windowW - 0.56);
+    const len = 0.10 + ((i * 37) % 10) * 0.017;
+    const rad = 0.014 + (i % 3) * 0.004;
+    const icicle = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(rad, len, 6)), icicleMat);
+    icicle.rotation.x = Math.PI;
+    icicle.position.set(ix, windowTopY - 0.06 - len * 0.5, windowGlassZ - 0.06);
+    icicle.renderOrder = 2;
+    group.add(icicle);
+  }
+
+  let baseHaloOpacity = 0.72;
+
+  const setMood = (mood: ExteriorLightingMood) => {
+    const skyCanvas = skyTex.image as HTMLCanvasElement;
+    const sCtx = skyCanvas.getContext('2d');
+    if (sCtx) {
+      paintSkyDomeCanvas(sCtx, skyCanvas.width, skyCanvas.height, mood);
+      skyTex.needsUpdate = true;
+    }
+
+    if (mood === 'daylight') {
+      vistaMat.color.setHex(0xffffff);
+      groundMat.color.setHex(0xf2f7ff);
+      spruceMat.color.setHex(0xffffff);
+      spruceSnowMat.color.setHex(0xdfe9f5);
+      snowbankMat.color.setHex(0xf0f6ff);
+      depthMistMat.color.setHex(0xdae8fa);
+      depthMistMat.opacity = 0.44;
+      warmWindowHaloMat.opacity = 0.22;
+      magentaHaloMat.opacity = 0.36;
+      baseHaloOpacity = 0.36;
+    } else if (mood === 'twilight') {
+      vistaMat.color.setHex(0xd4caf2);
+      groundMat.color.setHex(0xc6c8ec);
+      spruceMat.color.setHex(0xc4bee8);
+      spruceSnowMat.color.setHex(0xaeb4df);
+      snowbankMat.color.setHex(0xc2c4ec);
+      depthMistMat.color.setHex(0x7c74b8);
+      depthMistMat.opacity = 0.40;
+      warmWindowHaloMat.opacity = 0.48;
+      magentaHaloMat.opacity = 0.64;
+      baseHaloOpacity = 0.80;
+    } else {
+      vistaMat.color.setHex(0xf4f6fc);
+      groundMat.color.setHex(0xe6effc);
+      spruceMat.color.setHex(0xe4eefb);
+      spruceSnowMat.color.setHex(0xb7cde8);
+      snowbankMat.color.setHex(0xdbe8fa);
+      depthMistMat.color.setHex(0xd0e2fa);
+      depthMistMat.opacity = 0.34;
+      warmWindowHaloMat.opacity = 0.42;
+      magentaHaloMat.opacity = 0.58;
+      baseHaloOpacity = 0.72;
+    }
+  };
+
+  const update = (elapsedSec: number) => {
+    // Subtle winter breeze sway on the 3D midground spruce trees
+    leftSpruce.rotation.z = Math.sin(elapsedSec * 0.65) * 0.011;
+    rightSpruce.rotation.z = Math.cos(elapsedSec * 0.58 + 1.1) * 0.01;
+
+    // Gentle organic shimmer on the courtyard streetlamp halo & distant window blooms
+    const lanternPulse = 1 + Math.sin(elapsedSec * 3.1) * 0.04;
+    streetlamp.halo.material.opacity = baseHaloOpacity * lanternPulse;
+    const hs = 1.65 * (1 + Math.sin(elapsedSec * 2.4) * 0.03);
+    streetlamp.halo.scale.set(hs, hs, 1);
+
+    if (windowBlooms.length > 0) {
+      const shimmer = 1 + Math.sin(elapsedSec * 1.9) * 0.04;
+      windowBlooms[2].scale.set(1.25 * shimmer, 1.25 * shimmer, 1);
+    }
+  };
+
+  return {
+    group,
+    setMood,
+    update,
+    disposables,
+  };
+}

@@ -1,0 +1,265 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookScene, type CameraPresetId, type LightingMoodId } from './book/BookScene';
+import { buildSpreadMetas, INITIAL_LEAVES, type BookLeafSpec } from './book/bookData';
+import { isPortraitMobileViewport } from './book/bookMath';
+import {
+  deleteSavedCustomLeaf,
+  loadSavedCustomLeaves,
+  saveCustomLeaf,
+} from './book/customStorage';
+import { AddContentModal } from './components/AddContentModal';
+import { ControlDock } from './components/ControlDock';
+
+const INITIAL_SPREAD = 2; // Start open on the cinema diary spread («Мне не больно» & «Служебный роман»)
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<BookScene | null>(null);
+
+  const [leaves, setLeaves] = useState<BookLeafSpec[]>(INITIAL_LEAVES);
+  const [currentSpread, setCurrentSpread] = useState<number>(INITIAL_SPREAD);
+  const [cameraPreset, setCameraPreset] = useState<CameraPresetId>(() =>
+    typeof window !== 'undefined' && isPortraitMobileViewport(window.innerWidth, window.innerHeight)
+      ? 'reading-left'
+      : 'studio',
+  );
+  const [lightingMood, setLightingMood] = useState<LightingMoodId>('lamp');
+  const [curtainsClosed, setCurtainsClosed] = useState<boolean>(false);
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
+  const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
+  const [contextLost, setContextLost] = useState<boolean>(false);
+
+  const spreadMetas = useMemo(() => buildSpreadMetas(leaves), [leaves]);
+  const activeMeta = spreadMetas[currentSpread] ?? spreadMetas[0];
+
+  const customLeaves = useMemo(
+    () =>
+      leaves
+        .map((spec, idx) => ({ spec, spreadIndex: idx }))
+        .filter(({ spec }) => Boolean(spec.isCustom)),
+    [leaves],
+  );
+
+  // Mount Three.js WebGLRenderer and scene exactly once, then restore any IndexedDB custom pages
+  useEffect(() => {
+    const mount = canvasMountRef.current;
+    if (!mount) return;
+    let cancelled = false;
+
+    const bookScene = new BookScene(mount, INITIAL_LEAVES, INITIAL_SPREAD, {
+      onSpreadChange: (spread) => {
+        setCurrentSpread(spread);
+      },
+      onCameraPresetChange: (preset) => {
+        setCameraPreset(preset);
+      },
+      onCurtainsChange: (closed) => {
+        setCurtainsClosed(closed);
+      },
+      onWebGLContextLost: (lost) => {
+        setContextLost(lost);
+      },
+    });
+    sceneRef.current = bookScene;
+
+    void loadSavedCustomLeaves().then((saved) => {
+      if (cancelled || saved.length === 0) return;
+      saved.forEach((spec) => {
+        bookScene.insertLeaf(spec, false);
+      });
+      setLeaves((prev) => {
+        const copy = [...prev];
+        const insertAt = Math.max(1, copy.length - 1);
+        copy.splice(insertAt, 0, ...saved);
+        return copy;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      bookScene.dispose();
+      sceneRef.current = null;
+    };
+  }, []);
+
+  const handleSelectSpread = useCallback((spread: number) => {
+    sceneRef.current?.goToSpread(spread, true);
+  }, []);
+
+  const handlePrev = useCallback(() => {
+    sceneRef.current?.stepReadingPage('prev');
+  }, []);
+
+  const handleNext = useCallback(() => {
+    sceneRef.current?.stepReadingPage('next');
+  }, []);
+
+  const handleCameraPreset = useCallback((preset: CameraPresetId) => {
+    setCameraPreset(preset);
+    sceneRef.current?.setCameraPreset(preset);
+  }, []);
+
+  const handleLightingMood = useCallback((mood: LightingMoodId) => {
+    setLightingMood(mood);
+    sceneRef.current?.setLightingMood(mood);
+  }, []);
+
+  const handleToggleAudio = useCallback(() => {
+    setAudioEnabled((prev) => {
+      const next = !prev;
+      sceneRef.current?.setAudioEnabled(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleCurtains = useCallback(() => {
+    const next = sceneRef.current?.toggleCurtains();
+    if (typeof next === 'boolean') {
+      setCurtainsClosed(next);
+    }
+  }, []);
+
+  const handleCreateCustomLeaf = useCallback((spec: BookLeafSpec) => {
+    sceneRef.current?.insertLeaf(spec, true);
+    setLeaves((prev) => {
+      const copy = [...prev];
+      copy.splice(Math.max(1, copy.length - 1), 0, spec);
+      return copy;
+    });
+    void saveCustomLeaf(spec);
+  }, []);
+
+  const handleRemoveCustomLeaf = useCallback((id: string) => {
+    const removed = sceneRef.current?.removeLeafById(id);
+    if (removed) {
+      setLeaves((prev) => prev.filter((leaf) => leaf.id !== id));
+      void deleteSavedCustomLeaf(id);
+    }
+  }, []);
+
+  // Global keyboard navigation (paused while creator modal is open)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (addModalOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      if (e.key === 'ArrowRight' || e.key === ' ') {
+        e.preventDefault();
+        sceneRef.current?.nextSpread();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        sceneRef.current?.prevSpread();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        sceneRef.current?.goToSpread(0, true);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        sceneRef.current?.goToSpread(leaves.length, true);
+      } else if (e.key === '1') {
+        handleCameraPreset('studio');
+      } else if (e.key === '2') {
+        handleCameraPreset('reading');
+      } else if (e.key === '3') {
+        handleCameraPreset('binding');
+      } else if (e.key === '4') {
+        handleCameraPreset('plush');
+      } else if (e.key === '5') {
+        handleCameraPreset('frame');
+      } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
+        handleToggleCurtains();
+      } else if (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р') {
+        setHudCollapsed((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [addModalOpen, handleCameraPreset, handleToggleCurtains, leaves.length]);
+
+  return (
+    <main
+      className="relative w-full h-full overflow-hidden bg-[#150f0c]"
+      data-spread={currentSpread}
+      data-total-spreads={spreadMetas.length - 1}
+      data-camera-preset={cameraPreset}
+      data-lighting={lightingMood}
+      data-curtains={curtainsClosed ? 'closed' : 'open'}
+      data-hud-collapsed={String(hudCollapsed)}
+    >
+      {/* Dedicated isolated WebGL canvas mount */}
+      <div
+        ref={canvasMountRef}
+        className="absolute inset-0 w-full h-full touch-none"
+        aria-label="Интерактивная 3D-книга. Листайте страницы, приближайте двумя пальцами и вращайте сцену."
+      />
+
+      {/* Minimal Top-Left Editorial Title (zero pills, ultra-compact on phones for max reading area) */}
+      <header
+        className={`fixed top-0 left-0 right-0 z-10 pointer-events-none px-3.5 sm:px-6 pb-5 bg-gradient-to-b from-[#140e0a]/62 via-[#140e0a]/24 to-transparent transition-opacity duration-200 ${
+          hudCollapsed ? 'opacity-0' : 'opacity-100'
+        }`}
+        style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
+      >
+        <h1 className="font-editorial text-lg sm:text-3xl font-semibold tracking-tight text-[#f7f1e7] leading-tight drop-shadow-[0_2px_10px_rgba(12,8,5,0.92)]">
+          Дневник впечатлений
+        </h1>
+        <p className="mt-0.5 text-[11px] sm:text-[13px] text-[#e3d6c5] tracking-wide drop-shadow-[0_1px_8px_rgba(12,8,5,0.95)] truncate">
+          <span>{activeMeta?.title}</span>
+          <span className="hidden sm:inline mx-2 text-[#b9a792]" aria-hidden="true">
+            ·
+          </span>
+          <span className="hidden sm:inline">{activeMeta?.subtitle}</span>
+        </p>
+      </header>
+
+      {/* Subtle WebGL Context Lost Notice */}
+      {contextLost && (
+        <div
+          role="alert"
+          className="fixed inset-0 z-30 flex items-center justify-center bg-[#150f0c]/95 px-6 text-center"
+        >
+          <div className="max-w-sm">
+            <h2 className="font-editorial text-2xl font-semibold text-[#f4ede2]">
+              Контекст WebGL временно недоступен
+            </h2>
+            <p className="mt-2 text-sm text-[#bfb1a0]">
+              Подождите секунду для восстановления 3D-сцены или обновите страницу.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Unified Bottom Control Dock */}
+      <ControlDock
+        currentSpread={currentSpread}
+        spreadMetas={spreadMetas}
+        cameraPreset={cameraPreset}
+        lightingMood={lightingMood}
+        curtainsClosed={curtainsClosed}
+        audioEnabled={audioEnabled}
+        collapsed={hudCollapsed}
+        onSelectSpread={handleSelectSpread}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onCameraPreset={handleCameraPreset}
+        onLightingMood={handleLightingMood}
+        onToggleCurtains={handleToggleCurtains}
+        onToggleAudio={handleToggleAudio}
+        onToggleCollapsed={() => setHudCollapsed((prev) => !prev)}
+        onOpenAddModal={() => setAddModalOpen(true)}
+      />
+
+      {/* New Page & Photo Content Creator Modal */}
+      <AddContentModal
+        open={addModalOpen}
+        customLeaves={customLeaves}
+        onClose={() => setAddModalOpen(false)}
+        onCreateLeaf={handleCreateCustomLeaf}
+        onJumpToSpread={handleSelectSpread}
+        onRemoveCustomLeaf={handleRemoveCustomLeaf}
+      />
+    </main>
+  );
+}
