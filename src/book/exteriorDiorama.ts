@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WINDOW_ROOM_BOUNDS } from './snowMath';
+import { EXTERIOR_LEDGE_LAYOUT, evaluateUnderWindowSnowBankY } from './windowSnowMath';
 
 export type ExteriorLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -124,32 +125,32 @@ function createCourtyardSnowGroundTexture(anisotropy: number): THREE.CanvasTextu
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  // Base winter twilight snow gradient (brighter misty snow toward distance, deeper cool snow close to wall)
+  // Clean luminous winter twilight snow gradient matching the courtyard vista snow seamlessly
   const baseGrad = ctx.createLinearGradient(0, 0, 0, size);
-  baseGrad.addColorStop(0.0, '#6a86b0');
-  baseGrad.addColorStop(0.32, '#8da7cc');
-  baseGrad.addColorStop(0.68, '#7591b8');
-  baseGrad.addColorStop(1.0, '#4f688d');
+  baseGrad.addColorStop(0.0, '#7c99c2');
+  baseGrad.addColorStop(0.32, '#9eb7db');
+  baseGrad.addColorStop(0.68, '#b2c8e6');
+  baseGrad.addColorStop(1.0, '#8ba6cc');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, size, size);
 
-  // Soft sculpted snowdrift shadows & bright sunlit/moonlit crests (radial gradients, zero filter stall)
+  // Soft sculpted snowdrift shadows & bright moonlit crests (radial gradients, zero filter stall)
   ctx.save();
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < 24; i++) {
     const cx = (i * 197 + 45) % size;
     const cy = (i * 139 + 80) % size;
-    const rx = 108 + (i % 4) * 46;
-    const ry = 38 + (i % 3) * 20;
-    const angle = ((i % 5) - 2) * 0.12;
+    const rx = 120 + (i % 4) * 48;
+    const ry = 42 + (i % 3) * 20;
+    const angle = ((i % 5) - 2) * 0.1;
     const isHighlight = i % 2 === 0;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(angle);
     ctx.scale(1, ry / rx);
     const dg = ctx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx);
-    dg.addColorStop(0, isHighlight ? 'rgba(198, 218, 242, 0.28)' : 'rgba(44, 66, 102, 0.24)');
-    dg.addColorStop(0.55, isHighlight ? 'rgba(198, 218, 242, 0.14)' : 'rgba(44, 66, 102, 0.12)');
-    dg.addColorStop(1, isHighlight ? 'rgba(198, 218, 242, 0)' : 'rgba(44, 66, 102, 0)');
+    dg.addColorStop(0, isHighlight ? 'rgba(224, 236, 252, 0.30)' : 'rgba(92, 118, 158, 0.16)');
+    dg.addColorStop(0.55, isHighlight ? 'rgba(224, 236, 252, 0.15)' : 'rgba(92, 118, 158, 0.08)');
+    dg.addColorStop(1, isHighlight ? 'rgba(224, 236, 252, 0)' : 'rgba(92, 118, 158, 0)');
     ctx.fillStyle = dg;
     ctx.beginPath();
     ctx.arc(0, 0, rx, 0, Math.PI * 2);
@@ -158,27 +159,27 @@ function createCourtyardSnowGroundTexture(anisotropy: number): THREE.CanvasTextu
   }
   ctx.restore();
 
-  // Warm golden courtyard lantern light pools matching the photo's warm amber glow on fresh snow
+  // Warm golden courtyard lantern & window light pools across fresh winter snow
   const glowPools: Array<{ x: number; y: number; r: number; alpha: number }> = [
-    { x: size * 0.62, y: size * 0.68, r: size * 0.28, alpha: 0.56 },
-    { x: size * 0.36, y: size * 0.64, r: size * 0.24, alpha: 0.42 },
-    { x: size * 0.52, y: size * 0.52, r: size * 0.22, alpha: 0.28 },
+    { x: size * 0.62, y: size * 0.68, r: size * 0.30, alpha: 0.48 },
+    { x: size * 0.34, y: size * 0.62, r: size * 0.26, alpha: 0.38 },
+    { x: size * 0.50, y: size * 0.48, r: size * 0.24, alpha: 0.26 },
   ];
   for (const p of glowPools) {
     const lg = ctx.createRadialGradient(p.x, p.y, 12, p.x, p.y, p.r);
-    lg.addColorStop(0, `rgba(255, 224, 168, ${p.alpha})`);
-    lg.addColorStop(0.45, `rgba(246, 194, 128, ${p.alpha * 0.52})`);
-    lg.addColorStop(1, 'rgba(240, 180, 110, 0)');
+    lg.addColorStop(0, `rgba(255, 228, 178, ${p.alpha})`);
+    lg.addColorStop(0.48, `rgba(248, 206, 146, ${p.alpha * 0.48})`);
+    lg.addColorStop(1, 'rgba(240, 186, 120, 0)');
     ctx.fillStyle = lg;
     ctx.fillRect(0, 0, size, size);
   }
 
-  // Subtle snow crystal grain
+  // Subtle snow crystal sparkle grain
   for (let i = 0; i < 8500; i++) {
     const px = (i * 131) % size;
     const py = (i * 257) % size;
     ctx.fillStyle =
-      i % 3 === 0 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(62, 86, 124, 0.10)';
+      i % 3 === 0 ? 'rgba(255, 255, 255, 0.28)' : 'rgba(102, 128, 166, 0.08)';
     ctx.fillRect(px, py, 2, 2);
   }
 
@@ -222,7 +223,8 @@ function createFeatheredVistaTexture(
     const vMask = ctx.createLinearGradient(0, 0, 0, h);
     vMask.addColorStop(0.0, 'rgba(0,0,0,0)');
     vMask.addColorStop(0.14, 'rgba(0,0,0,1)');
-    vMask.addColorStop(0.84, 'rgba(0,0,0,1)');
+    vMask.addColorStop(0.76, 'rgba(0,0,0,1)');
+    vMask.addColorStop(0.96, 'rgba(0,0,0,0)');
     vMask.addColorStop(1.0, 'rgba(0,0,0,0)');
     ctx.fillStyle = vMask;
     ctx.fillRect(0, 0, w, h);
@@ -643,22 +645,22 @@ export function createExteriorCourtyardDiorama(
   );
   group.add(courtyardGround);
 
-  // 2b. Exterior dark snow-dusted brick wall directly below our window glass down to the snowy yard
-  // so looking straight down past the exterior snowdrift feels physically grounded in a 2nd-floor apartment
-  const outerBrickMat = trackMat(
+  // 2b. Subtle snow-shaded exterior foundation backing far behind the sculpted snowbank terrace
+  // (completely hidden by the lush under-window snowbank from all interior views)
+  const outerLowerMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: 0x262d3d,
+      color: 0x6f8bb2,
       fog: false,
     }),
   );
   const outerLowerWall = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(windowW + 4.0, Math.abs(windowBottomY - groundY) + 0.4)),
-    outerBrickMat,
+    trackGeo(new THREE.PlaneGeometry(windowW + 6.0, Math.abs(windowBottomY - groundY) + 0.4)),
+    outerLowerMat,
   );
   outerLowerWall.position.set(
     windowCenterX,
     (windowBottomY + groundY) * 0.5,
-    windowGlassZ - 0.14,
+    windowGlassZ - 0.04,
   );
   group.add(outerLowerWall);
 
@@ -780,45 +782,43 @@ export function createExteriorCourtyardDiorama(
   streetlamp.group.position.set(windowRightX + 0.86, groundY - 0.04, -5.35);
   group.add(streetlamp.group);
 
-  // 3D Near-Courtyard Sculpted Snowbanks right below our window using the textured snow map (zero flat polygons!)
+  // 4b. Continuous lush sculpted 3D under-window snowbank terrace cascading smoothly from directly
+  // beneath our exterior window ledge out into the snowy courtyard (completely screens any awkward
+  // lower ground/road edge or dark gap when looking downward through the window from inside)
   const snowbankMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: 0xdbe8fa,
+      color: 0xe6f0fd,
       map: groundTex,
       fog: false,
     }),
   );
-  const snowbankSpecs: Array<{ x: number; z: number; rx: number; ry: number; rz: number }> = [
-    { x: -1.1, z: -4.15, rx: 1.55, ry: 0.44, rz: 0.95 },
-    { x: 1.45, z: -4.45, rx: 1.95, ry: 0.36, rz: 1.05 },
-    { x: 3.65, z: -4.25, rx: 1.65, ry: 0.46, rz: 0.92 },
-    { x: -2.8, z: -4.85, rx: 1.45, ry: 0.52, rz: 1.1 },
-    { x: 0.35, z: -3.45, rx: 1.35, ry: 0.32, rz: 0.78 },
-  ];
-  const moundGeo = trackGeo(new THREE.SphereGeometry(1, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55));
-  for (const s of snowbankSpecs) {
-    const mound = new THREE.Mesh(moundGeo, snowbankMat);
-    mound.position.set(s.x, groundY - 0.04, s.z);
-    mound.scale.set(s.rx, s.ry, s.rz);
-    group.add(mound);
+  const bankWidth = windowW + 9.4;
+  const bankNearZ = EXTERIOR_LEDGE_LAYOUT.lowerBankNearZ;
+  const bankFarZ = EXTERIOR_LEDGE_LAYOUT.lowerBankFarZ;
+  const bankDepth = Math.abs(bankFarZ - bankNearZ);
+  const bankGeo = trackGeo(new THREE.PlaneGeometry(bankWidth, bankDepth, 44, 18));
+  bankGeo.rotateX(-Math.PI / 2);
+  const bPos = bankGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < bPos.count; i++) {
+    const bx = bPos.getX(i); // -bankWidth/2 .. +bankWidth/2
+    const bz = bPos.getZ(i); // -bankDepth/2 (far) .. +bankDepth/2 (near window)
+    const u = (bx + bankWidth * 0.5) / bankWidth;
+    // depthT = 0 directly beneath window ledge (+bankDepth/2), 1 at far courtyard blend (-bankDepth/2)
+    const depthT = 1 - (bz + bankDepth * 0.5) / bankDepth;
+    const elevY = evaluateUnderWindowSnowBankY(
+      u,
+      depthT,
+      EXTERIOR_LEDGE_LAYOUT.lowerBankTopY,
+      groundY,
+    );
+    bPos.setY(i, elevY);
   }
+  bPos.needsUpdate = true;
+  bankGeo.computeVertexNormals();
 
-  // Low snow-dusted wooden/iron courtyard railing strip stretching across the lower snowy yard
-  const railPostGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.52, 0.06));
-  for (let rx = -3.8; rx <= 5.8; rx += 1.6) {
-    const post = new THREE.Mesh(railPostGeo, ironPoleMat);
-    post.position.set(rx, groundY + 0.24, -4.65);
-    group.add(post);
-  }
-  const topRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(10.2, 0.05, 0.05)), ironPoleMat);
-  topRail.position.set(1.0, groundY + 0.46, -4.65);
-  group.add(topRail);
-  const railSnowCap = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(10.2, 0.045, 0.065)),
-    spruceSnowMat,
-  );
-  railSnowCap.position.set(1.0, groundY + 0.50, -4.65);
-  group.add(railSnowCap);
+  const underWindowSnowBank = new THREE.Mesh(bankGeo, snowbankMat);
+  underWindowSnowBank.position.set(windowCenterX, 0, (bankNearZ + bankFarZ) * 0.5);
+  group.add(underWindowSnowBank);
 
   // 5. Mid-depth translucent atmospheric winter mist veil separating the building from the 3D trees & snow
   const depthMistTex = trackTex(createDepthMistTexture());
@@ -872,10 +872,11 @@ export function createExteriorCourtyardDiorama(
 
     if (mood === 'daylight') {
       vistaMat.color.setHex(0xffffff);
-      groundMat.color.setHex(0xf2f7ff);
+      groundMat.color.setHex(0xf4f8ff);
       spruceMat.color.setHex(0xffffff);
       spruceSnowMat.color.setHex(0xdfe9f5);
-      snowbankMat.color.setHex(0xf0f6ff);
+      snowbankMat.color.setHex(0xf6faff);
+      outerLowerMat.color.setHex(0xa8bfd8);
       depthMistMat.color.setHex(0xdae8fa);
       depthMistMat.opacity = 0.44;
       warmWindowHaloMat.opacity = 0.22;
@@ -883,10 +884,11 @@ export function createExteriorCourtyardDiorama(
       baseHaloOpacity = 0.36;
     } else if (mood === 'twilight') {
       vistaMat.color.setHex(0xd4caf2);
-      groundMat.color.setHex(0xc6c8ec);
+      groundMat.color.setHex(0xc8caf0);
       spruceMat.color.setHex(0xc4bee8);
       spruceSnowMat.color.setHex(0xaeb4df);
-      snowbankMat.color.setHex(0xc2c4ec);
+      snowbankMat.color.setHex(0xcdd0f4);
+      outerLowerMat.color.setHex(0x5d6496);
       depthMistMat.color.setHex(0x7c74b8);
       depthMistMat.opacity = 0.40;
       warmWindowHaloMat.opacity = 0.48;
@@ -894,10 +896,11 @@ export function createExteriorCourtyardDiorama(
       baseHaloOpacity = 0.80;
     } else {
       vistaMat.color.setHex(0xf4f6fc);
-      groundMat.color.setHex(0xe6effc);
+      groundMat.color.setHex(0xe8f1fe);
       spruceMat.color.setHex(0xe4eefb);
       spruceSnowMat.color.setHex(0xb7cde8);
-      snowbankMat.color.setHex(0xdbe8fa);
+      snowbankMat.color.setHex(0xe6f0fd);
+      outerLowerMat.color.setHex(0x6f8bb2);
       depthMistMat.color.setHex(0xd0e2fa);
       depthMistMat.opacity = 0.34;
       warmWindowHaloMat.opacity = 0.42;

@@ -10,6 +10,11 @@ import { resolvePublicAssetUrl } from './assetUrl';
 import { createAmbientDustMotes } from './ambientDust';
 import { createExteriorCourtyardDiorama } from './exteriorDiorama';
 import { createSnowField, stepSnowField, WINDOW_ROOM_BOUNDS, type SnowFieldData } from './snowMath';
+import {
+  EXTERIOR_LEDGE_LAYOUT,
+  evaluateWindowFrostMask,
+  evaluateWindowSnowHeight,
+} from './windowSnowMath';
 
 export type RoomLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -205,8 +210,152 @@ function createWallpaperTextures(
 }
 
 /**
+ * Synthesizes a rich oiled warm-walnut / chestnut wood grain color map and matching
+ * grayscale bump map for the handcrafted window sill, casing, jambs, and mullions.
+ */
+function createWindowWoodTextures(anisotropy: number): {
+  woodMap: THREE.CanvasTexture;
+  woodBumpMap: THREE.CanvasTexture;
+} {
+  const w = 512;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = 256;
+  bumpCanvas.height = 256;
+  const bCtx = bumpCanvas.getContext('2d')!;
+
+  // Warm oiled walnut base tone
+  const baseGrad = ctx.createLinearGradient(0, 0, w, 0);
+  baseGrad.addColorStop(0.0, '#5a3826');
+  baseGrad.addColorStop(0.28, '#6c4530');
+  baseGrad.addColorStop(0.55, '#5f3c29');
+  baseGrad.addColorStop(0.82, '#714933');
+  baseGrad.addColorStop(1.0, '#5a3826');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, 256, 256);
+
+  // Flowing organic wood cathedral rings & satin fibers
+  for (let y = 0; y < h; y += 2) {
+    const ny = y / h;
+    const wave =
+      Math.sin(ny * Math.PI * 14) * 14 +
+      Math.sin(ny * Math.PI * 34 + 1.2) * 7 +
+      Math.cos(ny * Math.PI * 68 + 0.5) * 3;
+    const dark = wave < 0;
+    const alpha = Math.min(0.22, Math.abs(wave) / 88);
+    ctx.fillStyle = dark ? `rgba(38, 20, 12, ${alpha})` : `rgba(176, 124, 84, ${alpha * 0.72})`;
+    ctx.fillRect(0, y, w, 2);
+
+    const by = Math.floor(y * 0.5);
+    const bv = Math.max(82, Math.min(176, Math.round(128 + wave * 1.4)));
+    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.fillRect(0, by, 256, 1);
+  }
+
+  // Fine longitudinal timber pores and warm honey sheen streaks
+  for (let i = 0; i < 2400; i++) {
+    const px = (i * 107) % w;
+    const py = (i * 199) % h;
+    const len = 18 + (i % 44);
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(204, 152, 102, 0.075)' : 'rgba(32, 16, 10, 0.095)';
+    ctx.fillRect(px, py, len, 1.5);
+  }
+
+  const woodMap = new THREE.CanvasTexture(canvas);
+  woodMap.colorSpace = THREE.SRGBColorSpace;
+  woodMap.wrapS = THREE.RepeatWrapping;
+  woodMap.wrapT = THREE.RepeatWrapping;
+  woodMap.repeat.set(1.6, 1.6);
+  woodMap.anisotropy = anisotropy;
+
+  const woodBumpMap = new THREE.CanvasTexture(bumpCanvas);
+  woodBumpMap.wrapS = THREE.RepeatWrapping;
+  woodBumpMap.wrapT = THREE.RepeatWrapping;
+  woodBumpMap.repeat.set(1.6, 1.6);
+  woodBumpMap.anisotropy = Math.min(anisotropy, 4);
+
+  return { woodMap, woodBumpMap };
+}
+
+/**
+ * Generates a luminous powdery winter snow texture for the 3D snow pillow resting directly
+ * outside the window glass: warm candle-lit golden bounce along the glass edge transitioning
+ * into cool twilight moonlit snow and crisp crystalline sparkle outward.
+ */
+function createWindowSnowTexture(anisotropy: number): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Smooth twilight-blue-to-warm snow depth gradient (top = cool moonlit outer lip, bottom = soft warm glass cove)
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
+  baseGrad.addColorStop(0.0, '#7e9ec8');
+  baseGrad.addColorStop(0.30, '#a3bee0');
+  baseGrad.addColorStop(0.65, '#c7daf0');
+  baseGrad.addColorStop(0.88, '#e3e8f0');
+  baseGrad.addColorStop(1.0, '#eedec8');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft wind-sculpted shadow hollows & moonlit powdery crests (radial gradients only, instant render)
+  for (let i = 0; i < 26; i++) {
+    const cx = (i * 137 + 28) % w;
+    const cy = (i * 83 + 22) % h;
+    const rx = 58 + (i % 4) * 26;
+    const ry = 22 + (i % 3) * 10;
+    const isCrest = i % 2 === 0;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const rg = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+    rg.addColorStop(0, isCrest ? 'rgba(248, 252, 255, 0.34)' : 'rgba(66, 98, 146, 0.28)');
+    rg.addColorStop(1, isCrest ? 'rgba(248, 252, 255, 0)' : 'rgba(66, 98, 146, 0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Subtle warm indoor candlelight glow pools kissing the snow right behind the sill candle clusters
+  for (const gx of [w * 0.16, w * 0.44, w * 0.63, w * 0.78]) {
+    const lg = ctx.createRadialGradient(gx, h * 0.96, 6, gx, h * 0.92, 86);
+    lg.addColorStop(0, 'rgba(255, 212, 146, 0.34)');
+    lg.addColorStop(0.5, 'rgba(248, 198, 132, 0.14)');
+    lg.addColorStop(1, 'rgba(240, 190, 120, 0)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Delicate snow-crystal sparkle micro-dots
+  for (let i = 0; i < 4200; i++) {
+    const px = (i * 97) % w;
+    const py = (i * 157) % h;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 255, 255, 0.38)' : 'rgba(84, 118, 166, 0.14)';
+    ctx.fillRect(px, py, 2, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+/**
  * Generates a delicate frosted window-glass alpha/color texture: crystal clear center
- * for viewing the falling snow, with soft icy winter frost nestled into the edges and corners.
+ * for viewing the falling snow, with delicate icy fern-frost filigree nestled into the
+ * four corners, mullion edges, and snow-chilled bottom rim.
  */
 function createFrostedGlassTexture(): THREE.CanvasTexture {
   const w = 512;
@@ -218,43 +367,94 @@ function createFrostedGlassTexture(): THREE.CanvasTexture {
 
   ctx.clearRect(0, 0, w, h);
 
+  // Subtle warm indoor glass reflection diagonal sheen
   const sheen = ctx.createLinearGradient(0, 0, w, h);
-  sheen.addColorStop(0, 'rgba(255, 224, 182, 0.07)');
-  sheen.addColorStop(0.45, 'rgba(195, 220, 255, 0.03)');
-  sheen.addColorStop(1, 'rgba(255, 214, 165, 0.09)');
+  sheen.addColorStop(0, 'rgba(255, 224, 182, 0.06)');
+  sheen.addColorStop(0.46, 'rgba(195, 220, 255, 0.02)');
+  sheen.addColorStop(1, 'rgba(255, 214, 165, 0.08)');
   ctx.fillStyle = sheen;
   ctx.fillRect(0, 0, w, h);
 
-  const bottomFrost = ctx.createLinearGradient(0, h * 0.78, 0, h);
+  // Soft frost mist along bottom snow-chilled rim and four corners
+  const bottomFrost = ctx.createLinearGradient(0, h * 0.76, 0, h);
   bottomFrost.addColorStop(0, 'rgba(225, 238, 255, 0)');
-  bottomFrost.addColorStop(0.65, 'rgba(226, 238, 252, 0.14)');
-  bottomFrost.addColorStop(1, 'rgba(240, 246, 255, 0.34)');
+  bottomFrost.addColorStop(0.55, 'rgba(228, 240, 254, 0.14)');
+  bottomFrost.addColorStop(1, 'rgba(242, 248, 255, 0.36)');
   ctx.fillStyle = bottomFrost;
-  ctx.fillRect(0, h * 0.78, w, h * 0.22);
+  ctx.fillRect(0, h * 0.76, w, h * 0.24);
 
-  const corners: Array<[number, number]> = [
-    [0, 0],
-    [w, 0],
-    [0, h],
-    [w, h],
+  const corners: Array<[number, number, number]> = [
+    [0, 0, 128],
+    [w, 0, 128],
+    [0, h, 148],
+    [w, h, 148],
   ];
-  for (const [cx, cy] of corners) {
-    const cg = ctx.createRadialGradient(cx, cy, 4, cx, cy, 128);
-    cg.addColorStop(0, 'rgba(232, 242, 255, 0.32)');
-    cg.addColorStop(0.5, 'rgba(220, 235, 252, 0.10)');
+  for (const [cx, cy, rad] of corners) {
+    const cg = ctx.createRadialGradient(cx, cy, 4, cx, cy, rad);
+    cg.addColorStop(0, 'rgba(236, 245, 255, 0.34)');
+    cg.addColorStop(0.5, 'rgba(222, 236, 252, 0.11)');
     cg.addColorStop(1, 'rgba(220, 235, 252, 0)');
     ctx.fillStyle = cg;
     ctx.fillRect(0, 0, w, h);
   }
 
-  for (let i = 0; i < 420; i++) {
-    const x = (i * 89) % w;
-    const t = ((i * 37) % 100) / 100;
-    const y = h - t * t * 88;
-    const r = 0.8 + (i % 3) * 0.7;
-    ctx.fillStyle = `rgba(242, 248, 255, ${(1 - t) * 0.28})`;
+  // Delicate crystalline winter fern-frost sprigs (морозные узоры) tucked gently in the corners
+  const drawFrostFrond = (
+    ox: number,
+    oy: number,
+    angle: number,
+    length: number,
+    alpha: number,
+  ) => {
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.rotate(angle);
+    ctx.strokeStyle = `rgba(242, 249, 255, ${alpha})`;
+    ctx.lineWidth = 1.05;
     ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(length * 0.45, -length * 0.12, length, 0);
+    ctx.stroke();
+
+    const branches = 6;
+    for (let b = 1; b <= branches; b++) {
+      const t = b / (branches + 1);
+      const bx = length * t;
+      const by = -Math.sin(t * Math.PI) * length * 0.06;
+      const bLen = length * 0.28 * (1 - t * 0.55);
+      ctx.strokeStyle = `rgba(238, 247, 255, ${alpha * (1 - t * 0.35)})`;
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + bLen * 0.72, by - bLen * 0.62);
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + bLen * 0.72, by + bLen * 0.62);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  // Bottom-left & bottom-right romantic frost sprays
+  drawFrostFrond(4, h - 6, -0.42, 92, 0.28);
+  drawFrostFrond(8, h - 18, -0.95, 76, 0.22);
+  drawFrostFrond(24, h - 4, -0.22, 68, 0.20);
+  drawFrostFrond(w - 4, h - 6, Math.PI + 0.42, 92, 0.28);
+  drawFrostFrond(w - 8, h - 18, Math.PI + 0.95, 76, 0.22);
+  drawFrostFrond(w - 24, h - 4, Math.PI + 0.22, 68, 0.20);
+  // Subtle top corner ice feathers
+  drawFrostFrond(4, 6, 0.45, 70, 0.20);
+  drawFrostFrond(w - 4, 6, Math.PI - 0.45, 70, 0.20);
+
+  // Fine frost rime dots modulated by evaluateWindowFrostMask so center stays crystal clear
+  for (let i = 0; i < 620; i++) {
+    const u = ((i * 89 + 13) % w) / w;
+    const v = ((i * 173 + 29) % h) / h;
+    const mask = evaluateWindowFrostMask(u, v);
+    if (mask < 0.08) continue;
+    const r = 0.7 + (i % 3) * 0.65;
+    ctx.fillStyle = `rgba(244, 250, 255, ${mask * 0.34})`;
+    ctx.beginPath();
+    ctx.arc(u * w, v * h, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -709,30 +909,52 @@ export function createCozyWindowRoom(
     }),
   );
 
+  const { woodMap, woodBumpMap } = createWindowWoodTextures(anisotropy);
+  trackTex(woodMap);
+  trackTex(woodBumpMap);
+
   const woodTrimMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x4b2f20,
-      roughness: 0.72,
+      color: 0xe6d2c2,
+      map: woodMap,
+      bumpMap: woodBumpMap,
+      bumpScale: 0.018,
+      roughness: 0.60,
       metalness: 0.04,
-      envMapIntensity: 0.34,
+      envMapIntensity: 0.40,
+    }),
+  );
+
+  const glazingBeadMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf7e4d4,
+      map: woodMap,
+      bumpMap: woodBumpMap,
+      bumpScale: 0.012,
+      roughness: 0.50,
+      metalness: 0.05,
+      envMapIntensity: 0.48,
     }),
   );
 
   const sillWoodMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x5c3a27,
-      roughness: 0.62,
+      color: 0xffffff,
+      map: woodMap,
+      bumpMap: woodBumpMap,
+      bumpScale: 0.015,
+      roughness: 0.44,
       metalness: 0.05,
-      envMapIntensity: 0.42,
+      envMapIntensity: 0.55,
     }),
   );
 
   const brassMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xd6b062,
-      roughness: 0.32,
-      metalness: 0.85,
-      envMapIntensity: 0.9,
+      roughness: 0.28,
+      metalness: 0.88,
+      envMapIntensity: 0.95,
     }),
   );
 
@@ -844,64 +1066,143 @@ export function createCozyWindowRoom(
   muralPlane.receiveShadow = true;
   root.add(muralPlane);
 
-  // 2. Deep oiled wooden windowsill with beveled nosing & outer architectural casing
-  const sillDepth = wallDepth + 0.24;
+  // 2. Handcrafted oiled-walnut windowsill with rounded bullnose edge, carved corbels & stepped casing
+  const sillDepth = wallDepth + 0.26;
+  const sillW = windowW + 0.48;
+  const sillCenterZ = wallFrontZ - wallDepth * 0.5 + 0.09;
+  const sillFrontZ = sillCenterZ + sillDepth * 0.5;
+
   const sillMesh = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(windowW + 0.44, 0.085, sillDepth)),
+    trackGeo(new THREE.BoxGeometry(sillW, 0.086, sillDepth)),
     sillWoodMat,
   );
-  sillMesh.position.set(windowCenterX, windowSillY, wallFrontZ - wallDepth * 0.5 + 0.08);
+  sillMesh.position.set(windowCenterX, windowSillY, sillCenterZ);
   sillMesh.receiveShadow = true;
   sillMesh.castShadow = true;
   root.add(sillMesh);
 
-  // Subtle decorative bullnose trim along the front lip of the windowsill
+  // Rounded satin bullnose front lip running seamlessly along the windowsill edge
+  const sillBullnose = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.043, 0.043, sillW, 14)),
+    sillWoodMat,
+  );
+  sillBullnose.rotation.z = Math.PI / 2;
+  sillBullnose.position.set(windowCenterX, windowSillY, sillFrontZ);
+  sillBullnose.receiveShadow = true;
+  root.add(sillBullnose);
+
+  // Two-tier decorative molded apron directly beneath the windowsill
   const sillApron = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(windowW + 0.30, 0.068, 0.055)),
+    trackGeo(new THREE.BoxGeometry(windowW + 0.34, 0.072, 0.058)),
     woodTrimMat,
   );
-  sillApron.position.set(windowCenterX, windowSillY - 0.072, wallFrontZ + 0.028);
+  sillApron.position.set(windowCenterX, windowSillY - 0.074, wallFrontZ + 0.032);
   root.add(sillApron);
 
-  // Inner wood-lined window jamb reveals so the deep alcove feels warm and crafted
-  const revealMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x523424,
-      roughness: 0.74,
-      metalness: 0.03,
-      envMapIntensity: 0.3,
+  const sillApronBead = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + 0.28, 0.022, 0.074)),
+    glazingBeadMat,
+  );
+  sillApronBead.position.set(windowCenterX, windowSillY - 0.114, wallFrontZ + 0.038);
+  root.add(sillApronBead);
+
+  // Carved architectural S-scroll wooden corbel brackets supporting the left & right sill ends
+  const corbelShape = new THREE.Shape();
+  corbelShape.moveTo(0, 0);
+  corbelShape.lineTo(0.11, 0);
+  corbelShape.bezierCurveTo(0.11, -0.06, 0.065, -0.08, 0.06, -0.14);
+  corbelShape.bezierCurveTo(0.052, -0.19, 0.025, -0.22, 0, -0.24);
+  corbelShape.closePath();
+  const corbelGeo = trackGeo(
+    new THREE.ExtrudeGeometry(corbelShape, {
+      depth: 0.062,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.006,
+      bevelSegments: 2,
     }),
   );
-  const revealSideGeo = trackGeo(new THREE.BoxGeometry(0.04, windowH, wallDepth));
+  corbelGeo.rotateY(-Math.PI / 2);
+  for (const cx of [windowLeftX - 0.08, windowRightX + 0.14]) {
+    const corbel = new THREE.Mesh(corbelGeo, woodTrimMat);
+    corbel.position.set(cx, windowSillY - 0.04, wallFrontZ + 0.008);
+    root.add(corbel);
+  }
+
+  // Inner wood-lined window jamb & soffit reveals with recessed stop beads
+  const revealMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xdcc7b6,
+      map: woodMap,
+      bumpMap: woodBumpMap,
+      bumpScale: 0.015,
+      roughness: 0.66,
+      metalness: 0.03,
+      envMapIntensity: 0.34,
+    }),
+  );
+  const revealSideGeo = trackGeo(new THREE.BoxGeometry(0.042, windowH, wallDepth));
   const leftReveal = new THREE.Mesh(revealSideGeo, revealMat);
-  leftReveal.position.set(windowLeftX + 0.015, windowMidY, wallMidZ);
+  leftReveal.position.set(windowLeftX + 0.016, windowMidY, wallMidZ);
   root.add(leftReveal);
   const rightReveal = new THREE.Mesh(revealSideGeo, revealMat);
-  rightReveal.position.set(windowRightX - 0.015, windowMidY, wallMidZ);
+  rightReveal.position.set(windowRightX - 0.016, windowMidY, wallMidZ);
   root.add(rightReveal);
 
-  const trimThickness = 0.12;
-  const trimDepth = 0.065;
+  const topReveal = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW, 0.042, wallDepth)),
+    revealMat,
+  );
+  topReveal.position.set(windowCenterX, windowTopY - 0.016, wallMidZ);
+  root.add(topReveal);
+
+  // Stepped classical pilaster side casings + inner raised bead + 3-tier crowned header lintel
+  const trimThickness = 0.13;
+  const trimDepth = 0.064;
   const sideTrimGeo = trackGeo(new THREE.BoxGeometry(trimThickness, windowH + trimThickness, trimDepth));
+  const innerTrimBeadGeo = trackGeo(new THREE.BoxGeometry(0.032, windowH + 0.06, trimDepth + 0.022));
   const leftTrim = new THREE.Mesh(sideTrimGeo, woodTrimMat);
-  leftTrim.position.set(windowLeftX - trimThickness * 0.45, windowMidY + 0.04, wallFrontZ + 0.025);
+  leftTrim.position.set(windowLeftX - trimThickness * 0.46, windowMidY + 0.04, wallFrontZ + 0.025);
   root.add(leftTrim);
 
+  const leftInnerBead = new THREE.Mesh(innerTrimBeadGeo, glazingBeadMat);
+  leftInnerBead.position.set(windowLeftX - 0.012, windowMidY + 0.02, wallFrontZ + 0.034);
+  root.add(leftInnerBead);
+
   const rightTrim = new THREE.Mesh(sideTrimGeo, woodTrimMat);
-  rightTrim.position.set(windowRightX + trimThickness * 0.45, windowMidY + 0.04, wallFrontZ + 0.025);
+  rightTrim.position.set(windowRightX + trimThickness * 0.46, windowMidY + 0.04, wallFrontZ + 0.025);
   root.add(rightTrim);
 
-  const topTrim = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(windowW + trimThickness * 2.4, trimThickness * 1.2, trimDepth + 0.035)),
+  const rightInnerBead = new THREE.Mesh(innerTrimBeadGeo, glazingBeadMat);
+  rightInnerBead.position.set(windowRightX + 0.012, windowMidY + 0.02, wallFrontZ + 0.034);
+  root.add(rightInnerBead);
+
+  // 3-tier crowned cornice lintel framing the top of the window opening
+  const topTrimFrieze = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + trimThickness * 2.3, trimThickness * 1.15, trimDepth + 0.025)),
     woodTrimMat,
   );
-  topTrim.position.set(windowCenterX, windowTopY + trimThickness * 0.48, wallFrontZ + 0.038);
-  root.add(topTrim);
+  topTrimFrieze.position.set(windowCenterX, windowTopY + trimThickness * 0.44, wallFrontZ + 0.034);
+  root.add(topTrimFrieze);
 
-  // 3. Panoramic recessed timber window sash: wide unobstructed center picture bay + slender side casements
-  const sashZ = windowGlassZ + 0.045;
-  const sashFrameThick = 0.08;
-  const sashDepth = 0.085;
+  const topTrimBead = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + trimThickness * 2.55, 0.032, trimDepth + 0.055)),
+    glazingBeadMat,
+  );
+  topTrimBead.position.set(windowCenterX, windowTopY + trimThickness * 0.96, wallFrontZ + 0.046);
+  root.add(topTrimBead);
+
+  const topTrimCrown = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + trimThickness * 2.9, 0.056, trimDepth + 0.092)),
+    woodTrimMat,
+  );
+  topTrimCrown.position.set(windowCenterX, windowTopY + trimThickness * 1.24, wallFrontZ + 0.062);
+  root.add(topTrimCrown);
+
+  // 3. Panoramic recessed timber window sash with profiled moldings, arched corner spandrels & brass hardware
+  const sashZ = windowGlassZ + 0.048;
+  const sashFrameThick = 0.084;
+  const sashDepth = 0.088;
 
   const sashLeft = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(sashFrameThick, windowH, sashDepth)),
@@ -924,6 +1225,14 @@ export function createCozyWindowRoom(
   sashBottom.position.set(windowCenterX, windowBottomY + sashFrameThick * 0.5, sashZ);
   root.add(sashBottom);
 
+  // Warm beveled glazing bead capping the bottom sash rail so candlelight catches a crisp golden rim
+  const sashBottomBead = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW - 0.06, 0.024, sashDepth + 0.022)),
+    glazingBeadMat,
+  );
+  sashBottomBead.position.set(windowCenterX, windowBottomY + sashFrameThick + 0.008, sashZ + 0.008);
+  root.add(sashBottomBead);
+
   const sashTop = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(windowW, sashFrameThick, sashDepth)),
     woodTrimMat,
@@ -931,8 +1240,9 @@ export function createCozyWindowRoom(
   sashTop.position.set(windowCenterX, windowTopY - sashFrameThick * 0.5, sashZ);
   root.add(sashTop);
 
-  // Slender architectural mullions framing a wide panoramic center picture pane (~50% width) + two side wings
-  const mullionGeo = trackGeo(new THREE.BoxGeometry(0.054, windowH - 0.04, 0.075));
+  // Profiled architectural mullions framing the wide panoramic center bay + two side casements
+  const mullionGeo = trackGeo(new THREE.BoxGeometry(0.056, windowH - 0.04, 0.078));
+  const mullionBeadGeo = trackGeo(new THREE.BoxGeometry(0.026, windowH - 0.06, 0.098));
   const wingW = windowW * 0.24;
   const leftMullionX = windowLeftX + wingW;
   const rightMullionX = windowRightX - wingW;
@@ -940,62 +1250,226 @@ export function createCozyWindowRoom(
     const mullion = new THREE.Mesh(mullionGeo, woodTrimMat);
     mullion.position.set(mx, windowMidY, sashZ);
     root.add(mullion);
+
+    const mBead = new THREE.Mesh(mullionBeadGeo, glazingBeadMat);
+    mBead.position.set(mx, windowMidY, sashZ + 0.01);
+    root.add(mBead);
   }
 
-  // Higher panoramic transom bar (y = 1.92) opens up a tall, sweeping view of the winter night & snow
+  // Higher panoramic transom bar (y = 1.92) with upper & lower molded bevel trims
   const transomY = 1.92;
   const transom = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(windowW - 0.08, 0.052, 0.072)),
+    trackGeo(new THREE.BoxGeometry(windowW - 0.08, 0.058, 0.076)),
     woodTrimMat,
   );
   transom.position.set(windowCenterX, transomY, sashZ);
   root.add(transom);
 
-  // Delicate slim French muntin crossbars only in the upper transom lights (adds architectural charm without blocking view)
+  const transomBead = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW - 0.08, 0.022, 0.096)),
+    glazingBeadMat,
+  );
+  transomBead.position.set(windowCenterX, transomY + 0.014, sashZ + 0.01);
+  root.add(transomBead);
+
+  // Delicate slim French muntin crossbars in the upper transom lights + tiny brass rosette accents
   const upperBarH = windowTopY - transomY;
   const upperBarMidY = transomY + upperBarH * 0.5;
-  const slimMuntinGeo = trackGeo(new THREE.BoxGeometry(0.028, upperBarH - 0.04, 0.045));
+  const slimMuntinGeo = trackGeo(new THREE.BoxGeometry(0.028, upperBarH - 0.04, 0.048));
+  const rosetteGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.014, 10));
   for (const ux of [windowCenterX - windowW * 0.125, windowCenterX + windowW * 0.125]) {
-    const uBar = new THREE.Mesh(slimMuntinGeo, woodTrimMat);
+    const uBar = new THREE.Mesh(slimMuntinGeo, glazingBeadMat);
     uBar.position.set(ux, upperBarMidY, sashZ);
     root.add(uBar);
+
+    const rosette = new THREE.Mesh(rosetteGeo, brassMat);
+    rosette.rotation.x = Math.PI / 2;
+    rosette.position.set(ux, transomY, sashZ + 0.05);
+    root.add(rosette);
   }
 
-  // Exterior sculpted snowdrifts nestled outside the glass along the bottom sill & transom edge
+  // Romantic arched wooden corner spandrels tucked cleanly under the transom corners
+  const makeSpandrelGeo = (size: number) => {
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0);
+    shape.lineTo(size, 0);
+    shape.quadraticCurveTo(size * 0.24, -size * 0.18, 0, -size);
+    shape.closePath();
+    return trackGeo(
+      new THREE.ExtrudeGeometry(shape, {
+        depth: 0.036,
+        bevelEnabled: true,
+        bevelThickness: 0.005,
+        bevelSize: 0.004,
+        bevelSegments: 2,
+      }),
+    );
+  };
+  const centerSpandrelGeo = makeSpandrelGeo(0.24);
+  const sideSpandrelGeo = makeSpandrelGeo(0.16);
+  const spandrelY = transomY - 0.028;
+  const spandrelZ = sashZ - 0.012;
+
+  const addSpandrelPair = (bayLeft: number, bayRight: number, geo: THREE.BufferGeometry) => {
+    const leftSp = new THREE.Mesh(geo, glazingBeadMat);
+    leftSp.position.set(bayLeft, spandrelY, spandrelZ);
+    root.add(leftSp);
+
+    const rightSp = new THREE.Mesh(geo, glazingBeadMat);
+    rightSp.scale.x = -1;
+    rightSp.position.set(bayRight, spandrelY, spandrelZ);
+    root.add(rightSp);
+  };
+  addSpandrelPair(leftMullionX + 0.026, rightMullionX - 0.026, centerSpandrelGeo);
+  addSpandrelPair(windowLeftX + sashFrameThick, leftMullionX - 0.026, sideSpandrelGeo);
+  addSpandrelPair(rightMullionX + 0.026, windowRightX - sashFrameThick, sideSpandrelGeo);
+
+  // 3b. Real exterior sloped metal/stone drip sill (отлив) + lush volumetric 3D sculpted snow pillow
+  const exteriorLedgeW = windowW + EXTERIOR_LEDGE_LAYOUT.ledgeOverhangX * 2;
+  const exteriorLedgeD = EXTERIOR_LEDGE_LAYOUT.ledgeDepth;
+  const exteriorLedgeMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b485c,
+      roughness: 0.56,
+      metalness: 0.28,
+      envMapIntensity: 0.45,
+      fog: false,
+    }),
+  );
+  const exteriorLedge = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(exteriorLedgeW, 0.062, exteriorLedgeD)),
+    exteriorLedgeMat,
+  );
+  exteriorLedge.position.set(
+    windowCenterX,
+    windowBottomY - 0.032,
+    windowGlassZ - exteriorLedgeD * 0.5 + 0.01,
+  );
+  exteriorLedge.rotation.x = Math.atan2(EXTERIOR_LEDGE_LAYOUT.ledgeSlopeDrop, exteriorLedgeD);
+  root.add(exteriorLedge);
+
+  const windowSnowTex = trackTex(createWindowSnowTexture(anisotropy));
   const exteriorSnowMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xdce8f8,
-      emissive: new THREE.Color(0x3a5478),
-      emissiveIntensity: 0.25,
-      roughness: 0.9,
+      color: 0xcfe0f4,
+      map: windowSnowTex,
+      emissive: new THREE.Color(0x28436d),
+      emissiveIntensity: 0.22,
+      roughness: 0.94,
       metalness: 0.0,
       fog: false,
     }),
   );
-  const snowDriftGeo = trackGeo(new THREE.PlaneGeometry(windowW - 0.16, 0.22, 36, 4));
-  const sdPos = snowDriftGeo.attributes.position;
-  for (let i = 0; i < sdPos.count; i++) {
-    const sx = sdPos.getX(i);
-    const sy = sdPos.getY(i);
-    if (sy > 0) {
-      const mound =
-        Math.sin(sx * 1.45 + 0.6) * 0.045 +
-        Math.cos(sx * 3.1) * 0.022 +
-        Math.sin(sx * 0.7) * 0.03;
-      sdPos.setY(i, sy + mound);
+
+  // Volumetric 3D displaced snow pillow resting directly on the sloped exterior sill
+  const snowPillowW = windowW + 0.16;
+  const snowPillowD = exteriorLedgeD + 0.06;
+  const snowPillowGeo = trackGeo(new THREE.BoxGeometry(snowPillowW, 1, snowPillowD, 48, 2, 14));
+  const spPos = snowPillowGeo.attributes.position as THREE.BufferAttribute;
+  const spUv = snowPillowGeo.attributes.uv as THREE.BufferAttribute;
+  const baseBottomY = windowBottomY - 0.02;
+  for (let i = 0; i < spPos.count; i++) {
+    const lx = spPos.getX(i); // -snowPillowW/2 .. +snowPillowW/2
+    const ly = spPos.getY(i); // -0.5 .. +0.5
+    const lz = spPos.getZ(i); // -snowPillowD/2 (outer) .. +snowPillowD/2 (glass side)
+    const u = (lx + snowPillowW * 0.5) / snowPillowW;
+    // depthT = 0 at glass (+snowPillowD/2), 1 at outer lip (-snowPillowD/2)
+    const depthT = 1 - (lz + snowPillowD * 0.5) / snowPillowD;
+
+    const ledgeDrop = depthT * EXTERIOR_LEDGE_LAYOUT.ledgeSlopeDrop;
+    const snowH = evaluateWindowSnowHeight(u, depthT);
+
+    // Soft pillowy outward overhang rounding along the front outer snow lip
+    const midRound = Math.sin(((ly + 0.5) * Math.PI));
+    const overhangZ = depthT > 0.82 ? -midRound * 0.036 * ((depthT - 0.82) / 0.18) : 0;
+
+    const yFraction = ly + 0.5; // 0 = bottom touching drip sill, 1 = sculpted snow crest
+    const finalY = baseBottomY - ledgeDrop + yFraction * snowH;
+    spPos.setXYZ(i, lx, finalY, lz + overhangZ);
+    // Map UVs consistently across top & bevels: u along width, v=1 at glass-warm edge, v=0 at outer lip
+    spUv.setXY(i, u, 1 - depthT);
+  }
+  spPos.needsUpdate = true;
+  spUv.needsUpdate = true;
+  snowPillowGeo.computeVertexNormals();
+
+  const outerSnowPillow = new THREE.Mesh(snowPillowGeo, exteriorSnowMat);
+  outerSnowPillow.position.set(
+    windowCenterX,
+    0,
+    windowGlassZ - snowPillowD * 0.5 - 0.015,
+  );
+  root.add(outerSnowPillow);
+
+  // Delicate powdery snow ribbon nestled along the exterior upper lip of the horizontal transom bar
+  const transomSnowGeo = trackGeo(new THREE.BoxGeometry(windowW - 0.16, 0.048, 0.068, 28, 1, 3));
+  const tsPos = transomSnowGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < tsPos.count; i++) {
+    const tx = tsPos.getX(i);
+    const ty = tsPos.getY(i);
+    if (ty > 0) {
+      const u = (tx + (windowW - 0.16) * 0.5) / (windowW - 0.16);
+      const puff =
+        0.016 * Math.sin(u * Math.PI * 5.2 + 0.4) +
+        0.010 * Math.cos(u * Math.PI * 11.0) +
+        0.012 * (1 - Math.abs(u - 0.5) * 1.4);
+      tsPos.setY(i, ty + Math.max(0, puff));
     }
   }
-  snowDriftGeo.computeVertexNormals();
-  const outerSnowDrift = new THREE.Mesh(snowDriftGeo, exteriorSnowMat);
-  outerSnowDrift.position.set(windowCenterX, windowBottomY + 0.10, windowGlassZ - 0.05);
-  root.add(outerSnowDrift);
+  tsPos.needsUpdate = true;
+  transomSnowGeo.computeVertexNormals();
+  const transomSnow = new THREE.Mesh(transomSnowGeo, exteriorSnowMat);
+  transomSnow.position.set(windowCenterX, transomY + 0.042, windowGlassZ - 0.036);
+  root.add(transomSnow);
 
-  const latchPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.034, 0.13, 0.02)), brassMat);
-  latchPlate.position.set(rightMullionX, 1.08, sashZ + 0.046);
-  root.add(latchPlate);
-  const latchHandle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.02, 0.10, 0.048)), brassMat);
-  latchHandle.position.set(rightMullionX, 1.03, sashZ + 0.068);
-  root.add(latchHandle);
+  // 3c. Crafted 5-part antique-brass espagnolette casement latch + slim vertical lock rods + barrel hinges
+  const latchGroup = new THREE.Group();
+  latchGroup.position.set(rightMullionX, 1.08, sashZ + 0.056);
+
+  const latchPlate = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.018, 0.125, 6, 10)), brassMat);
+  latchPlate.scale.set(1.0, 1.0, 0.45);
+  latchGroup.add(latchPlate);
+
+  const latchHub = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.016, 0.02, 0.026, 12)), brassMat);
+  latchHub.rotation.x = Math.PI / 2;
+  latchHub.position.set(0, 0.008, 0.016);
+  latchGroup.add(latchHub);
+
+  const handleCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.008, 0.024),
+    new THREE.Vector3(0.004, -0.012, 0.052),
+    new THREE.Vector3(0.008, -0.068, 0.056),
+    new THREE.Vector3(0.004, -0.118, 0.046),
+  ]);
+  const latchHandle = new THREE.Mesh(
+    trackGeo(new THREE.TubeGeometry(handleCurve, 14, 0.011, 8, false)),
+    brassMat,
+  );
+  latchGroup.add(latchHandle);
+
+  const latchTip = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.014, 10, 8)), brassMat);
+  latchTip.position.set(0.004, -0.118, 0.046);
+  latchGroup.add(latchTip);
+
+  // Slim antique-brass cremone lock-rod accent strips above and below the latch plate
+  const lockRodGeo = trackGeo(new THREE.CylinderGeometry(0.0055, 0.0055, 0.62, 8));
+  const upperLockRod = new THREE.Mesh(lockRodGeo, darkGoldMat);
+  upperLockRod.position.set(0, 0.39, 0.004);
+  latchGroup.add(upperLockRod);
+  const lowerLockRod = new THREE.Mesh(lockRodGeo, darkGoldMat);
+  lowerLockRod.position.set(0, -0.39, 0.004);
+  latchGroup.add(lowerLockRod);
+  root.add(latchGroup);
+
+  // Subtle brass casement barrel hinges flanking the outer left & right sash stiles
+  const hingeGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.011, 0.088, 10));
+  for (const hx of [windowLeftX + sashFrameThick + 0.006, windowRightX - sashFrameThick - 0.006]) {
+    for (const hy of [0.78, 1.56]) {
+      const hinge = new THREE.Mesh(hingeGeo, darkGoldMat);
+      hinge.position.set(hx, hy, sashZ + 0.042);
+      root.add(hinge);
+    }
+  }
 
   // 4. Ornate brass curtain rod, wall brackets, sliding rings, sheer ivory tulle & interactive embroidered velvet drapes
   const rodY = windowTopY + 0.22;
@@ -1428,6 +1902,9 @@ export function createCozyWindowRoom(
       fairyBulbMat.emissiveIntensity = 1.15;
       baseCandleIntensity = 0.85;
       snowMat.opacity = 0.96;
+      exteriorSnowMat.color.setHex(0xedf4fc);
+      exteriorSnowMat.emissive.setHex(0x6e90ba);
+      exteriorSnowMat.emissiveIntensity = 0.28;
     } else if (mood === 'twilight') {
       warmRoomGlow.color.setHex(0xffad59);
       warmRoomGlow.intensity = 2.35;
@@ -1436,6 +1913,9 @@ export function createCozyWindowRoom(
       fairyBulbMat.emissiveIntensity = 2.4;
       baseCandleIntensity = 1.65;
       snowMat.opacity = 0.94;
+      exteriorSnowMat.color.setHex(0xbcc2ec);
+      exteriorSnowMat.emissive.setHex(0x31326e);
+      exteriorSnowMat.emissiveIntensity = 0.24;
     } else {
       warmRoomGlow.color.setHex(0xffb86a);
       warmRoomGlow.intensity = 2.2;
@@ -1444,6 +1924,9 @@ export function createCozyWindowRoom(
       fairyBulbMat.emissiveIntensity = 2.1;
       baseCandleIntensity = 1.5;
       snowMat.opacity = 0.94;
+      exteriorSnowMat.color.setHex(0xcfe0f4);
+      exteriorSnowMat.emissive.setHex(0x28436d);
+      exteriorSnowMat.emissiveIntensity = 0.22;
     }
     windowMoonFill.intensity = baseMoonFillIntensity * (1 - curtainCloseFactor * 0.78);
   };
