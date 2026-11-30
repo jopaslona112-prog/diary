@@ -33,6 +33,13 @@ import {
   type PhotoFrameRig,
 } from './photoFrame';
 import { createCozyWindowRoom, type CozyWindowRoomRig } from './cozyWindowRoom';
+import {
+  CAMERA_CONTROL_LIMITS,
+  evaluateTwoFingerTwistDelta,
+  orbitPositionAroundTargetYaw,
+  type TouchPoint2D,
+} from './cameraTouchMath';
+import { RIGHT_WINDOW_BOUNDS } from './rightWindowMath';
 import { WINDOW_ROOM_BOUNDS } from './snowMath';
 import { createTroyDiorama, type TroyDioramaRig } from './troyDiorama';
 import { EXTENDED_DESK_METRICS, TROY_DIORAMA_PLACEMENT } from './troyDioramaMath';
@@ -54,7 +61,8 @@ export type CameraPresetId =
   | 'binding'
   | 'plush'
   | 'frame'
-  | 'troy';
+  | 'troy'
+  | 'window-right';
 export type LightingMoodId = 'lamp' | 'daylight' | 'twilight';
 
 export interface BookSceneCallbacks {
@@ -116,6 +124,10 @@ const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; ta
   troy: {
     pos: [...TROY_DIORAMA_PLACEMENT.cameraPos],
     target: [...TROY_DIORAMA_PLACEMENT.cameraTarget],
+  },
+  'window-right': {
+    pos: [...RIGHT_WINDOW_BOUNDS.cameraPos],
+    target: [...RIGHT_WINDOW_BOUNDS.cameraTarget],
   },
 };
 
@@ -244,6 +256,9 @@ export class BookScene {
   private hoveringFrame = false;
   private hoveringTroy = false;
   private hoveringCurtain = false;
+  private hoveringRightWindow = false;
+  private activeTouchPts = new Map<number, TouchPoint2D>();
+  private hadMultiTouch = false;
 
   // On-demand render scheduler with afterDraw pacing on software WebGL
   private frameId = 0;
@@ -256,6 +271,7 @@ export class BookScene {
   private boundResize: () => void;
   private boundPointerDown: (e: PointerEvent) => void;
   private boundPointerUp: (e: PointerEvent) => void;
+  private boundPointerCancel: (e: PointerEvent) => void;
   private boundPointerMove: (e: PointerEvent) => void;
   private boundContextLost: (e: Event) => void;
   private boundContextRestored: () => void;
@@ -323,16 +339,17 @@ export class BookScene {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(...initialCam.target);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.07;
+    this.controls.dampingFactor = 0.08;
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = true;
-    this.controls.panSpeed = 0.68;
-    this.controls.minDistance = 1.65;
-    this.controls.maxDistance = startPortraitMobile ? 13.4 : 8.6;
-    this.controls.minPolarAngle = 0.08;
-    this.controls.maxPolarAngle = Math.PI * 0.43;
-    this.controls.minAzimuthAngle = -Math.PI * 0.42;
-    this.controls.maxAzimuthAngle = Math.PI * 0.42;
+    this.controls.minDistance = CAMERA_CONTROL_LIMITS.minDistance;
+    this.controls.maxDistance = startPortraitMobile
+      ? CAMERA_CONTROL_LIMITS.maxDistancePortrait
+      : CAMERA_CONTROL_LIMITS.maxDistanceDesktop;
+    this.controls.minPolarAngle = CAMERA_CONTROL_LIMITS.minPolar;
+    this.controls.maxPolarAngle = CAMERA_CONTROL_LIMITS.maxPolar;
+    this.controls.minAzimuthAngle = CAMERA_CONTROL_LIMITS.minAzimuth;
+    this.controls.maxAzimuthAngle = CAMERA_CONTROL_LIMITS.maxAzimuth;
     this.applyTouchControlsForPreset(this.activeCameraPreset, width, height);
     this.controls.update();
 
@@ -342,15 +359,30 @@ export class BookScene {
       this.userHasOrbited = true;
     });
     this.controls.addEventListener('change', () => {
-      // Restrict camera & pan target inside the study desk zone (including extended left Troy wing)
-      this.controls.target.x = Math.max(-6.25, Math.min(2.75, this.controls.target.x));
-      this.controls.target.y = Math.max(0.05, Math.min(1.35, this.controls.target.y));
-      this.controls.target.z = Math.max(-1.45, Math.min(1.45, this.controls.target.z));
-      this.camera.position.x = Math.max(-6.85, Math.min(5.4, this.camera.position.x));
-      this.camera.position.y = Math.max(0.55, Math.min(7.8, this.camera.position.y));
+      // Keep orbit target & camera safely inside the cozy study room while allowing full panoramic rotation
+      this.controls.target.x = Math.max(
+        CAMERA_CONTROL_LIMITS.targetXMin,
+        Math.min(CAMERA_CONTROL_LIMITS.targetXMax, this.controls.target.x),
+      );
+      this.controls.target.y = Math.max(
+        CAMERA_CONTROL_LIMITS.targetYMin,
+        Math.min(CAMERA_CONTROL_LIMITS.targetYMax, this.controls.target.y),
+      );
+      this.controls.target.z = Math.max(
+        CAMERA_CONTROL_LIMITS.targetZMin,
+        Math.min(CAMERA_CONTROL_LIMITS.targetZMax, this.controls.target.z),
+      );
+      this.camera.position.x = Math.max(
+        CAMERA_CONTROL_LIMITS.camXMin,
+        Math.min(CAMERA_CONTROL_LIMITS.camXMax, this.camera.position.x),
+      );
+      this.camera.position.y = Math.max(
+        CAMERA_CONTROL_LIMITS.camYMin,
+        Math.min(CAMERA_CONTROL_LIMITS.camYMax, this.camera.position.y),
+      );
       this.camera.position.z = Math.max(
-        WINDOW_ROOM_BOUNDS.wallFrontZ + 0.55,
-        Math.min(7.8, this.camera.position.z),
+        Math.max(WINDOW_ROOM_BOUNDS.wallFrontZ + 0.55, CAMERA_CONTROL_LIMITS.camZMin),
+        Math.min(CAMERA_CONTROL_LIMITS.camZMax, this.camera.position.z),
       );
       this.requestRender();
     });
@@ -367,6 +399,7 @@ export class BookScene {
     this.boundResize = this.handleResize.bind(this);
     this.boundPointerDown = this.handlePointerDown.bind(this);
     this.boundPointerUp = this.handlePointerUp.bind(this);
+    this.boundPointerCancel = this.handlePointerCancel.bind(this);
     this.boundPointerMove = this.handlePointerMove.bind(this);
     this.boundContextLost = (e: Event) => {
       e.preventDefault();
@@ -380,6 +413,7 @@ export class BookScene {
     window.addEventListener('resize', this.boundResize);
     this.renderer.domElement.addEventListener('pointerdown', this.boundPointerDown);
     this.renderer.domElement.addEventListener('pointerup', this.boundPointerUp);
+    this.renderer.domElement.addEventListener('pointercancel', this.boundPointerCancel);
     this.renderer.domElement.addEventListener('pointermove', this.boundPointerMove);
     this.renderer.domElement.addEventListener('webglcontextlost', this.boundContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.boundContextRestored);
@@ -452,7 +486,7 @@ export class BookScene {
     this.scene.add(deskApron);
 
     const floorMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(22, 16),
+      new THREE.PlaneGeometry(16.4, 14.0),
       new THREE.MeshStandardMaterial({
         color: 0x1d130e,
         roughness: 0.92,
@@ -460,7 +494,7 @@ export class BookScene {
       }),
     );
     floorMesh.rotation.x = -Math.PI / 2;
-    floorMesh.position.set(-1.4, -1.65, 2.5);
+    floorMesh.position.set(0.0, -1.04, 2.6);
     this.scene.add(floorMesh);
 
     // 1b. Cozy warm-lit interior study room wall, recessed wooden window, falling snow & floating dust motes
@@ -1009,15 +1043,17 @@ export class BookScene {
     }
   }
 
-  private applyTouchControlsForPreset(preset: CameraPresetId, width: number, height: number): void {
-    const isSinglePageReading = preset === 'reading-left' || preset === 'reading-right';
-    const isPortraitOrMobile = isPortraitMobileViewport(width, height) || width < 768;
-    // Keep zoom-out tightly capped inside the intimate room (wider allowance only on portrait mobile Overview)
-    this.controls.maxDistance = isPortraitOrMobile ? 13.4 : 8.6;
-    // In mobile single-page reading mode, 1-finger drag pans smoothly across the page
-    // while 2-finger pinch zooms/pans; in 3D overview/prop views, 1-finger orbits freely.
+  private applyTouchControlsForPreset(_preset: CameraPresetId, width: number, height: number): void {
+    const isPortrait = isPortraitMobileViewport(width, height);
+    this.controls.maxDistance = isPortrait
+      ? CAMERA_CONTROL_LIMITS.maxDistancePortrait
+      : CAMERA_CONTROL_LIMITS.maxDistanceDesktop;
+    this.controls.rotateSpeed = isPortrait ? 1.25 : 1.08;
+    this.controls.panSpeed = isPortrait ? 1.05 : 0.86;
+    // Always keep 1-finger orbit rotation active across every preset;
+    // 2 fingers perform pan + pinch-zoom (DOLLY_PAN) AND simultaneous 2-finger twist rotation.
     this.controls.touches = {
-      ONE: isSinglePageReading && isPortraitOrMobile ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE,
+      ONE: THREE.TOUCH.ROTATE,
       TWO: THREE.TOUCH.DOLLY_PAN,
     };
   }
@@ -1174,13 +1210,37 @@ export class BookScene {
   private handlePointerDown(e: PointerEvent): void {
     this.pointerDownPos.x = e.clientX;
     this.pointerDownPos.y = e.clientY;
+    if (e.pointerType === 'touch') {
+      this.activeTouchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activeTouchPts.size >= 2) {
+        this.hadMultiTouch = true;
+      }
+    }
+  }
+
+  private handlePointerCancel(e: PointerEvent): void {
+    if (e.pointerType === 'touch') {
+      this.activeTouchPts.delete(e.pointerId);
+      if (this.activeTouchPts.size === 0) {
+        this.hadMultiTouch = false;
+      }
+    }
   }
 
   private handlePointerUp(e: PointerEvent): void {
-    const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-    // Use a slightly more forgiving tap tolerance on touch screens so finger taps register reliably
-    const tapTolerance = e.pointerType === 'touch' ? 14 : 6;
-    if (dist > tapTolerance) return;
+    if (e.pointerType === 'touch') {
+      this.activeTouchPts.delete(e.pointerId);
+      if (this.hadMultiTouch) {
+        if (this.activeTouchPts.size === 0) {
+          this.hadMultiTouch = false;
+        }
+        return;
+      }
+    }
+
+    const dx = e.clientX - this.pointerDownPos.x;
+    const dy = e.clientY - this.pointerDownPos.y;
+    if (Math.hypot(dx, dy) > 6) return;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
     _mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1222,15 +1282,24 @@ export class BookScene {
         this.raycaster.intersectObjects(this.windowRoomRig.curtainHitMeshes, false).length > 0
       ) {
         this.toggleCurtains();
+        return;
+      }
+      // Clicking the right winter window glides the camera to frame its courtyard view
+      if (
+        this.windowRoomRig &&
+        this.raycaster.intersectObject(this.windowRoomRig.rightWindowHitProxy, false).length > 0
+      ) {
+        this.setCameraPreset('window-right');
       }
       return;
     }
 
     // On touch screens in single-page reading mode, only outer screen edge taps step pages
-    // so touching the middle of a handwritten page never accidentally flips away.
-    const isSinglePageReading =
-      this.activeCameraPreset === 'reading-left' || this.activeCameraPreset === 'reading-right';
-    if (e.pointerType === 'touch' && isSinglePageReading) {
+    // so tapping/panning the center of a handwritten page never accidentally flips away.
+    if (
+      e.pointerType === 'touch' &&
+      (this.activeCameraPreset === 'reading-left' || this.activeCameraPreset === 'reading-right')
+    ) {
       const relX = (e.clientX - rect.left) / Math.max(rect.width, 1);
       if (relX >= 0.78) {
         this.stepReadingPage('next');
@@ -1263,8 +1332,40 @@ export class BookScene {
   }
 
   private handlePointerMove(e: PointerEvent): void {
-    // Skip hover-curl raycasting on touch screens for smooth 60fps panning & zero phantom curls
-    if (e.pointerType === 'touch') return;
+    // Support smooth two-finger twist rotation alongside OrbitControls' two-finger pan & pinch zoom
+    if (e.pointerType === 'touch') {
+      if (this.activeTouchPts.has(e.pointerId)) {
+        if (this.activeTouchPts.size === 2) {
+          const entries = Array.from(this.activeTouchPts.entries());
+          const prevA = entries[0][1];
+          const prevB = entries[1][1];
+          const nextPt: TouchPoint2D = { x: e.clientX, y: e.clientY };
+          this.activeTouchPts.set(e.pointerId, nextPt);
+          const currA = entries[0][0] === e.pointerId ? nextPt : prevA;
+          const currB = entries[1][0] === e.pointerId ? nextPt : prevB;
+
+          const twistRad = evaluateTwoFingerTwistDelta(prevA, prevB, currA, currB);
+          if (twistRad !== 0) {
+            const nextPos = orbitPositionAroundTargetYaw(
+              [this.camera.position.x, this.camera.position.y, this.camera.position.z],
+              [this.controls.target.x, this.controls.target.y, this.controls.target.z],
+              twistRad * 1.2,
+              CAMERA_CONTROL_LIMITS.minAzimuth,
+              CAMERA_CONTROL_LIMITS.maxAzimuth,
+            );
+            this.cameraTransitionActive = false;
+            this.userHasOrbited = true;
+            this.camera.position.set(nextPos[0], nextPos[1], nextPos[2]);
+            this.controls.update();
+            this.requestRender();
+          }
+        } else {
+          this.activeTouchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        }
+      }
+      return;
+    }
+
     const now = performance.now();
     if (now - this.lastHoverRaycast < 45) return;
     this.lastHoverRaycast = now;
@@ -1314,20 +1415,34 @@ export class BookScene {
         this.raycaster.intersectObjects(this.windowRoomRig.curtainHitMeshes, false).length > 0,
     );
 
+    const overRightWindow = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        hits.length === 0 &&
+        this.windowRoomRig &&
+        this.raycaster.intersectObject(this.windowRoomRig.rightWindowHitProxy, false).length > 0,
+    );
+
     if (
       nextHovered !== this.hoveredLeafIndex ||
       overPlush !== this.hoveringPlush ||
       overFrame !== this.hoveringFrame ||
       overTroy !== this.hoveringTroy ||
-      overCurtain !== this.hoveringCurtain
+      overCurtain !== this.hoveringCurtain ||
+      overRightWindow !== this.hoveringRightWindow
     ) {
       this.hoveredLeafIndex = nextHovered;
       this.hoveringPlush = overPlush;
       this.hoveringFrame = overFrame;
       this.hoveringTroy = overTroy;
       this.hoveringCurtain = overCurtain;
+      this.hoveringRightWindow = overRightWindow;
       this.renderer.domElement.style.cursor =
-        nextHovered >= 0 || overPlush || overFrame || overTroy || overCurtain ? 'pointer' : 'grab';
+        nextHovered >= 0 || overPlush || overFrame || overTroy || overCurtain || overRightWindow
+          ? 'pointer'
+          : 'grab';
 
       this.leaves.forEach((leaf, idx) => {
         const shouldLift = idx === nextHovered && !leaf.spec.isCover;
@@ -1430,7 +1545,7 @@ export class BookScene {
 
     this.syncBookTransformAndBlocks(false);
 
-    // 2. Smooth exponential camera preset transition
+    // 2. Smooth exponential camera preset / focus transition
     if (this.cameraTransitionActive) {
       const lambda = 6.5;
       this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _targetCamPos.x, lambda, dt);
@@ -1484,7 +1599,7 @@ export class BookScene {
       anyActive = true;
     }
 
-    // 5. OrbitControls damping check (active on GPU only)
+    // 5. Update OrbitControls damping
     const controlsMoved = this.controls.update();
     if (controlsMoved && !this.isSoftwareGl) {
       anyActive = true;
@@ -1559,6 +1674,7 @@ export class BookScene {
     window.removeEventListener('resize', this.boundResize);
     this.renderer.domElement.removeEventListener('pointerdown', this.boundPointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.boundPointerUp);
+    this.renderer.domElement.removeEventListener('pointercancel', this.boundPointerCancel);
     this.renderer.domElement.removeEventListener('pointermove', this.boundPointerMove);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.boundContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);

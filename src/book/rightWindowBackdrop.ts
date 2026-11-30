@@ -1,0 +1,949 @@
+import * as THREE from 'three';
+import { resolvePublicAssetUrl } from './assetUrl';
+import { sharpenRgbaPixels, warpQuadPixels } from './perspectiveWarp';
+import {
+  evaluateRightVistaCurveX,
+  RIGHT_WINDOW_BOUNDS,
+  RIGHT_WINDOW_PERSPECTIVE_QUAD,
+  type RightWindowMood,
+} from './rightWindowMath';
+import {
+  evaluateHarmonizedRightVistaPixel,
+  rgbToHexCss,
+  sampleSharedSkyGradient,
+  SHARED_EXTERIOR_PALETTE,
+} from './windowHarmonyMath';
+import { createSnowField, stepSnowField, WINDOW_ROOM_BOUNDS, type SnowFieldData } from './snowMath';
+import {
+  EXTERIOR_LEDGE_LAYOUT,
+  evaluateUnderWindowSnowBankY,
+  evaluateWindowSnowHeight,
+} from './windowSnowMath';
+
+export interface RightWindowSharedMaterials {
+  wallMat: THREE.MeshStandardMaterial;
+  woodTrimMat: THREE.MeshStandardMaterial;
+  glazingBeadMat: THREE.MeshStandardMaterial;
+  sillWoodMat: THREE.MeshStandardMaterial;
+  revealMat: THREE.MeshStandardMaterial;
+  brassMat: THREE.MeshStandardMaterial;
+  darkGoldMat: THREE.MeshStandardMaterial;
+  exteriorLedgeMat: THREE.MeshStandardMaterial;
+  exteriorSnowMat: THREE.MeshStandardMaterial;
+  glassMat: THREE.MeshStandardMaterial;
+  fairyHaloMat: THREE.SpriteMaterial;
+  fairyBulbMat: THREE.MeshStandardMaterial;
+  fairyWireMat: THREE.MeshStandardMaterial;
+  creamWaxMat: THREE.MeshStandardMaterial;
+  honeyWaxMat: THREE.MeshStandardMaterial;
+  amberJarMat: THREE.MeshStandardMaterial;
+  flameMat: THREE.MeshBasicMaterial;
+  candleHaloMat: THREE.SpriteMaterial;
+  flakeTex: THREE.CanvasTexture;
+}
+
+export interface RightWindowRig {
+  group: THREE.Group;
+  hitProxy: THREE.Mesh;
+  update: (dt: number, elapsedSec: number) => void;
+  setMood: (mood: RightWindowMood) => void;
+  disposables: Array<{ dispose: () => void }>;
+}
+
+const RIGHT_VISTA_ASSET_URL = resolvePublicAssetUrl(
+  'assets/aistudio/IMG_20261130_161942_142_5114ee0d.jpg',
+);
+
+const CANVAS_W = 1280;
+const CANVAS_H = 864;
+const SKY_EXT_H = 120;
+const PHOTO_H = CANVAS_H - SKY_EXT_H; // 744
+
+/**
+ * Builds the perspective-corrected, sharpened, mood-graded CanvasTexture for the right-side
+ * window view from the user's real winter courtyard photograph.
+ */
+function createRightWindowVistaProcessor(
+  anisotropy: number,
+  onReady?: () => void,
+): {
+  texture: THREE.CanvasTexture;
+  applyMood: (mood: RightWindowMood) => void;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = CANVAS_W;
+  canvas.height = CANVAS_H;
+  const ctx = canvas.getContext('2d')!;
+
+  let currentMood: RightWindowMood = 'lamp';
+  let baseWarpedRgb: Uint8ClampedArray | null = null;
+  let topSkyAvg: [number, number, number] = [196, 204, 214];
+
+  const paintFallback = (mood: RightWindowMood) => {
+    const pal = SHARED_EXTERIOR_PALETTE[mood];
+    const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    grad.addColorStop(0, rgbToHexCss(pal.zenith));
+    grad.addColorStop(0.32, rgbToHexCss(pal.upper));
+    grad.addColorStop(0.58, rgbToHexCss(pal.horizon));
+    grad.addColorStop(1, rgbToHexCss(pal.lower));
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  };
+
+  paintFallback(currentMood);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = anisotropy;
+
+  const renderGradedVista = (mood: RightWindowMood) => {
+    currentMood = mood;
+    if (!baseWarpedRgb) {
+      paintFallback(mood);
+      texture.needsUpdate = true;
+      return;
+    }
+
+    const outImg = ctx.createImageData(CANVAS_W, CANVAS_H);
+    const dst = outImg.data;
+    const src = baseWarpedRgb;
+
+    // 1. Paint seamless upward sky extension (rows 0..SKY_EXT_H-1) sampled directly from the
+    //    exact shared exterior sky palette so the sky melts invisibly into the 360° sky dome!
+    for (let y = 0; y < SKY_EXT_H; y++) {
+      const vFull = y / CANVAS_H;
+      const sky = sampleSharedSkyGradient(Math.min(1, vFull / 0.64), mood);
+      const rowOff = y * CANVAS_W * 4;
+      for (let x = 0; x < CANVAS_W; x++) {
+        const idx = rowOff + x * 4;
+        dst[idx] = Math.round(sky[0]);
+        dst[idx + 1] = Math.round(sky[1]);
+        dst[idx + 2] = Math.round(sky[2]);
+        dst[idx + 3] = 255;
+      }
+    }
+
+    // 2. Harmonize the keystone-corrected, sharpened photograph (rows SKY_EXT_H..CANVAS_H-1)
+    //    with unified sky matting, facade/snow mood grading, warm evening road lantern reflection,
+    //    and real-pane-masked apartment window warmth
+    for (let py = 0; py < PHOTO_H; py++) {
+      const y = SKY_EXT_H + py;
+      const vFull = y / CANVAS_H;
+      const vPhoto = py / (PHOTO_H - 1);
+      const blendT = py < 18 ? py / 18 : 1;
+      const srcRowOff = py * CANVAS_W * 4;
+      const dstRowOff = y * CANVAS_W * 4;
+      const [sr, sg, sb] = topSkyAvg;
+      for (let x = 0; x < CANVAS_W; x++) {
+        const u = x / (CANVAS_W - 1);
+        const sIdx = srcRowOff + x * 4;
+        const r = blendT < 1 ? sr * (1 - blendT) + src[sIdx] * blendT : src[sIdx];
+        const g = blendT < 1 ? sg * (1 - blendT) + src[sIdx + 1] * blendT : src[sIdx + 1];
+        const b = blendT < 1 ? sb * (1 - blendT) + src[sIdx + 2] * blendT : src[sIdx + 2];
+        const [gr, gg, gb] = evaluateHarmonizedRightVistaPixel(r, g, b, u, vFull, vPhoto, mood);
+        const dIdx = dstRowOff + x * 4;
+        dst[dIdx] = gr;
+        dst[dIdx + 1] = gg;
+        dst[dIdx + 2] = gb;
+        dst[dIdx + 3] = 255;
+      }
+    }
+
+    ctx.putImageData(outImg, 0, 0);
+
+    // 3. Smooth 4-sided perimeter alpha feathering (matching back window) so top sky,
+    //    side flanks on oblique corner glances, and lower edge melt invisibly into the 360° sky dome
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+
+    const vAlpha = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    vAlpha.addColorStop(0.0, 'rgba(0,0,0,0)');
+    vAlpha.addColorStop((SKY_EXT_H * 0.92) / CANVAS_H, 'rgba(0,0,0,1)');
+    vAlpha.addColorStop(0.93, 'rgba(0,0,0,1)');
+    vAlpha.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = vAlpha;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+    const hAlpha = ctx.createLinearGradient(0, 0, CANVAS_W, 0);
+    hAlpha.addColorStop(0.0, 'rgba(0,0,0,0)');
+    hAlpha.addColorStop(0.10, 'rgba(0,0,0,1)');
+    hAlpha.addColorStop(0.90, 'rgba(0,0,0,1)');
+    hAlpha.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = hAlpha;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+    ctx.restore();
+
+    texture.needsUpdate = true;
+  };
+
+  // Load user photo, apply projective keystone correction + crispness sharpen, then grade
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const srcW = Math.min(img.naturalWidth || 1280, 1600);
+    const srcH = Math.min(img.naturalHeight || 960, 1200);
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = srcW;
+    srcCanvas.height = srcH;
+    const sCtx = srcCanvas.getContext('2d')!;
+    sCtx.drawImage(img, 0, 0, srcW, srcH);
+    const srcPixels = sCtx.getImageData(0, 0, srcW, srcH).data;
+
+    const warped = new Uint8ClampedArray(CANVAS_W * PHOTO_H * 4);
+    warpQuadPixels(
+      srcPixels,
+      srcW,
+      srcH,
+      RIGHT_WINDOW_PERSPECTIVE_QUAD,
+      warped,
+      CANVAS_W,
+      PHOTO_H,
+    );
+    sharpenRgbaPixels(warped, CANVAS_W, PHOTO_H, 0.14);
+
+    // Sample average clean overcast winter sky color from the top band (skipping top-left power wires)
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let count = 0;
+    for (let y = 4; y < 22; y++) {
+      for (let x = Math.floor(CANVAS_W * 0.36); x < Math.floor(CANVAS_W * 0.88); x += 4) {
+        const i = (y * CANVAS_W + x) * 4;
+        sumR += warped[i];
+        sumG += warped[i + 1];
+        sumB += warped[i + 2];
+        count++;
+      }
+    }
+    if (count > 0) {
+      topSkyAvg = [sumR / count, sumG / count, sumB / count];
+    }
+
+    baseWarpedRgb = warped;
+    renderGradedVista(currentMood);
+    onReady?.();
+  };
+  img.src = RIGHT_VISTA_ASSET_URL;
+
+  return {
+    texture,
+    applyMood: renderGradedVista,
+  };
+}
+
+/**
+ * Builds the complete right-wall winter window (recessed wall framing, handcrafted oiled-walnut
+ * sill, corbels, mullions, transom, brass latch & hinges, cozy fairy lights & sill candles,
+ * exterior snow pillow, sculpted 3D under-window snowbank, gently curved perspective-corrected
+ * winter courtyard cyclorama, and falling 3D exterior snow).
+ */
+export function createRightSideWindow(
+  materials: RightWindowSharedMaterials,
+  anisotropy: number,
+  onTextureReady?: () => void,
+): RightWindowRig {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposables.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposables.push(m);
+    return m;
+  };
+  const trackTex = <T extends THREE.Texture>(t: T): T => {
+    disposables.push(t);
+    return t;
+  };
+
+  const {
+    wallInnerX,
+    wallDepth,
+    sillY,
+    bottomY,
+    topY,
+    transomY,
+    backZ,
+    frontZ,
+    centerZ,
+    width: windowW,
+    height: windowH,
+    vistaDistanceX,
+    vistaWidthZ,
+    vistaHeightY,
+    vistaCenterY,
+    vistaCurveDepth,
+    snowBankNearX,
+    snowBankFarX,
+    snowBankTopY,
+    snowBankFarY,
+    snowBounds,
+  } = RIGHT_WINDOW_BOUNDS;
+
+  const { wallFrontZ, roomHeight } = WINDOW_ROOM_BOUNDS;
+  const windowMidY = (bottomY + topY) * 0.5;
+  const wallMidX = wallInnerX + wallDepth * 0.5;
+
+  // 1. Right room return wall carved cleanly into 4 panels around the recessed window opening
+  const wallBackExtentZ = wallFrontZ - wallDepth; // -2.50 (meets back wall exterior corner flush)
+  const wallFrontExtentZ = wallFrontZ + 10.6; // +8.54
+
+  const backPierLen = Math.max(0.4, backZ - wallBackExtentZ);
+  const backPier = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(wallDepth, roomHeight + 1.2, backPierLen)),
+    materials.wallMat,
+  );
+  backPier.position.set(wallMidX, roomHeight * 0.5 - 0.5, wallBackExtentZ + backPierLen * 0.5);
+  backPier.receiveShadow = true;
+  group.add(backPier);
+
+  const frontPierLen = Math.max(0.4, wallFrontExtentZ - frontZ);
+  const frontPier = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(wallDepth, roomHeight + 1.2, frontPierLen)),
+    materials.wallMat,
+  );
+  frontPier.position.set(wallMidX, roomHeight * 0.5 - 0.5, frontZ + frontPierLen * 0.5);
+  frontPier.receiveShadow = true;
+  group.add(frontPier);
+
+  const apronH = bottomY + 1.4;
+  const apronGeo = trackGeo(new THREE.BoxGeometry(wallDepth, apronH, windowW + 0.04));
+  // Normalize wallpaper UV density on the wide low apron wall so vertical stripes match the tall side piers seamlessly
+  const apronUv = apronGeo.attributes.uv as THREE.BufferAttribute;
+  const apronURepeat = (windowW + 0.04) / backPierLen;
+  const apronVRepeat = apronH / (roomHeight + 1.2);
+  for (let i = 0; i < apronUv.count; i++) {
+    apronUv.setXY(i, apronUv.getX(i) * apronURepeat, apronUv.getY(i) * apronVRepeat);
+  }
+  apronUv.needsUpdate = true;
+  const apronWall = new THREE.Mesh(apronGeo, materials.wallMat);
+  apronWall.position.set(wallMidX, bottomY - apronH * 0.5, centerZ);
+  apronWall.receiveShadow = true;
+  group.add(apronWall);
+
+  const headerH = Math.max(1.2, roomHeight - topY);
+  const headerGeo = trackGeo(new THREE.BoxGeometry(wallDepth, headerH, windowW + 0.04));
+  const headerUv = headerGeo.attributes.uv as THREE.BufferAttribute;
+  const headerVRepeat = headerH / (roomHeight + 1.2);
+  for (let i = 0; i < headerUv.count; i++) {
+    headerUv.setXY(i, headerUv.getX(i) * apronURepeat, headerUv.getY(i) * headerVRepeat);
+  }
+  headerUv.needsUpdate = true;
+  const headerWall = new THREE.Mesh(headerGeo, materials.wallMat);
+  headerWall.position.set(wallMidX, topY + headerH * 0.5, centerZ);
+  headerWall.receiveShadow = true;
+  group.add(headerWall);
+
+  // 2. Local window coordinate frame:
+  //    Origin at (wallInnerX, 0, centerZ), rotated -90° around Y so:
+  //    local +Z = into the room (-X), local -Z = outside (+X), local +X = viewer's right (+Z)
+  const winFrame = new THREE.Group();
+  winFrame.position.set(wallInnerX, 0, centerZ);
+  winFrame.rotation.y = -Math.PI / 2;
+  group.add(winFrame);
+
+  const localWallFrontZ = 0;
+  const localGlassZ = -wallDepth;
+  const localWallMidZ = -wallDepth * 0.5;
+  const localLeftX = -windowW * 0.5;
+  const localRightX = windowW * 0.5;
+
+  // Handcrafted oiled-walnut windowsill with bullnose lip, molded apron & carved corbels
+  const sillDepth = wallDepth + 0.26;
+  const sillW = windowW + 0.44;
+  const sillCenterZ = localWallMidZ + 0.09;
+  const sillFrontZ = sillCenterZ + sillDepth * 0.5;
+
+  const sillMesh = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(sillW, 0.086, sillDepth)),
+    materials.sillWoodMat,
+  );
+  sillMesh.position.set(0, sillY, sillCenterZ);
+  sillMesh.receiveShadow = true;
+  sillMesh.castShadow = true;
+  winFrame.add(sillMesh);
+
+  const sillBullnose = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.043, 0.043, sillW, 14)),
+    materials.sillWoodMat,
+  );
+  sillBullnose.rotation.z = Math.PI / 2;
+  sillBullnose.position.set(0, sillY, sillFrontZ);
+  winFrame.add(sillBullnose);
+
+  const sillApron = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + 0.32, 0.072, 0.058)),
+    materials.woodTrimMat,
+  );
+  sillApron.position.set(0, sillY - 0.074, localWallFrontZ + 0.032);
+  winFrame.add(sillApron);
+
+  const sillApronBead = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + 0.26, 0.022, 0.074)),
+    materials.glazingBeadMat,
+  );
+  sillApronBead.position.set(0, sillY - 0.114, localWallFrontZ + 0.038);
+  winFrame.add(sillApronBead);
+
+  const corbelShape = new THREE.Shape();
+  corbelShape.moveTo(0, 0);
+  corbelShape.lineTo(0.11, 0);
+  corbelShape.bezierCurveTo(0.11, -0.06, 0.065, -0.08, 0.06, -0.14);
+  corbelShape.bezierCurveTo(0.052, -0.19, 0.025, -0.22, 0, -0.24);
+  corbelShape.closePath();
+  const corbelGeo = trackGeo(
+    new THREE.ExtrudeGeometry(corbelShape, {
+      depth: 0.062,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.006,
+      bevelSegments: 2,
+    }),
+  );
+  corbelGeo.rotateY(-Math.PI / 2);
+  for (const cx of [localLeftX - 0.08, localRightX + 0.14]) {
+    const corbel = new THREE.Mesh(corbelGeo, materials.woodTrimMat);
+    corbel.position.set(cx, sillY - 0.04, localWallFrontZ + 0.008);
+    winFrame.add(corbel);
+  }
+
+  // Wood-lined window jambs & soffit reveals
+  const revealSideGeo = trackGeo(new THREE.BoxGeometry(0.042, windowH, wallDepth));
+  const leftReveal = new THREE.Mesh(revealSideGeo, materials.revealMat);
+  leftReveal.position.set(localLeftX + 0.016, windowMidY, localWallMidZ);
+  winFrame.add(leftReveal);
+
+  const rightReveal = new THREE.Mesh(revealSideGeo, materials.revealMat);
+  rightReveal.position.set(localRightX - 0.016, windowMidY, localWallMidZ);
+  winFrame.add(rightReveal);
+
+  const topReveal = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW, 0.042, wallDepth)),
+    materials.revealMat,
+  );
+  topReveal.position.set(0, topY - 0.016, localWallMidZ);
+  winFrame.add(topReveal);
+
+  // Classical pilaster casings + 3-tier crowned cornice lintel
+  const trimThickness = 0.13;
+  const trimDepth = 0.064;
+  const sideTrimGeo = trackGeo(new THREE.BoxGeometry(trimThickness, windowH + trimThickness, trimDepth));
+  const innerTrimBeadGeo = trackGeo(new THREE.BoxGeometry(0.032, windowH + 0.06, trimDepth + 0.022));
+
+  const leftTrim = new THREE.Mesh(sideTrimGeo, materials.woodTrimMat);
+  leftTrim.position.set(localLeftX - trimThickness * 0.46, windowMidY + 0.04, localWallFrontZ + 0.025);
+  winFrame.add(leftTrim);
+
+  const leftInnerBead = new THREE.Mesh(innerTrimBeadGeo, materials.glazingBeadMat);
+  leftInnerBead.position.set(localLeftX - 0.012, windowMidY + 0.02, localWallFrontZ + 0.034);
+  winFrame.add(leftInnerBead);
+
+  const rightTrim = new THREE.Mesh(sideTrimGeo, materials.woodTrimMat);
+  rightTrim.position.set(localRightX + trimThickness * 0.46, windowMidY + 0.04, localWallFrontZ + 0.025);
+  winFrame.add(rightTrim);
+
+  const rightInnerBead = new THREE.Mesh(innerTrimBeadGeo, materials.glazingBeadMat);
+  rightInnerBead.position.set(localRightX + 0.012, windowMidY + 0.02, localWallFrontZ + 0.034);
+  winFrame.add(rightInnerBead);
+
+  const topTrimFrieze = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + trimThickness * 2.3, trimThickness * 1.15, trimDepth + 0.025)),
+    materials.woodTrimMat,
+  );
+  topTrimFrieze.position.set(0, topY + trimThickness * 0.44, localWallFrontZ + 0.034);
+  winFrame.add(topTrimFrieze);
+
+  const topTrimBead = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + trimThickness * 2.55, 0.032, trimDepth + 0.055)),
+    materials.glazingBeadMat,
+  );
+  topTrimBead.position.set(0, topY + trimThickness * 0.96, localWallFrontZ + 0.046);
+  winFrame.add(topTrimBead);
+
+  const topTrimCrown = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW + trimThickness * 2.9, 0.056, trimDepth + 0.092)),
+    materials.woodTrimMat,
+  );
+  topTrimCrown.position.set(0, topY + trimThickness * 1.24, localWallFrontZ + 0.062);
+  winFrame.add(topTrimCrown);
+
+  // Recessed timber window sash, mullions, transom bar, spandrels & brass casement latch
+  const sashZ = localGlassZ + 0.048;
+  const sashFrameThick = 0.084;
+  const sashDepth = 0.088;
+
+  const sashLeft = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(sashFrameThick, windowH, sashDepth)),
+    materials.woodTrimMat,
+  );
+  sashLeft.position.set(localLeftX + sashFrameThick * 0.5, windowMidY, sashZ);
+  winFrame.add(sashLeft);
+
+  const sashRight = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(sashFrameThick, windowH, sashDepth)),
+    materials.woodTrimMat,
+  );
+  sashRight.position.set(localRightX - sashFrameThick * 0.5, windowMidY, sashZ);
+  winFrame.add(sashRight);
+
+  const sashBottom = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW, sashFrameThick, sashDepth)),
+    materials.woodTrimMat,
+  );
+  sashBottom.position.set(0, bottomY + sashFrameThick * 0.5, sashZ);
+  winFrame.add(sashBottom);
+
+  const sashBottomBead = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW - 0.06, 0.024, sashDepth + 0.022)),
+    materials.glazingBeadMat,
+  );
+  sashBottomBead.position.set(0, bottomY + sashFrameThick + 0.008, sashZ + 0.008);
+  winFrame.add(sashBottomBead);
+
+  const sashTop = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW, sashFrameThick, sashDepth)),
+    materials.woodTrimMat,
+  );
+  sashTop.position.set(0, topY - sashFrameThick * 0.5, sashZ);
+  winFrame.add(sashTop);
+
+  // Two vertical mullions dividing panoramic center view + two flanking casements
+  const mullionGeo = trackGeo(new THREE.BoxGeometry(0.056, windowH - 0.04, 0.078));
+  const mullionBeadGeo = trackGeo(new THREE.BoxGeometry(0.026, windowH - 0.06, 0.098));
+  const wingW = windowW * 0.25;
+  const leftMullionX = localLeftX + wingW;
+  const rightMullionX = localRightX - wingW;
+  for (const mx of [leftMullionX, rightMullionX]) {
+    const mullion = new THREE.Mesh(mullionGeo, materials.woodTrimMat);
+    mullion.position.set(mx, windowMidY, sashZ);
+    winFrame.add(mullion);
+
+    const mBead = new THREE.Mesh(mullionBeadGeo, materials.glazingBeadMat);
+    mBead.position.set(mx, windowMidY, sashZ + 0.01);
+    winFrame.add(mBead);
+  }
+
+  // Horizontal transom bar matching back window elevation (y = 1.92) + brass rosettes & arched spandrels
+  const transom = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW - 0.08, 0.058, 0.076)),
+    materials.woodTrimMat,
+  );
+  transom.position.set(0, transomY, sashZ);
+  winFrame.add(transom);
+
+  const transomBead = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(windowW - 0.08, 0.022, 0.096)),
+    materials.glazingBeadMat,
+  );
+  transomBead.position.set(0, transomY + 0.014, sashZ + 0.01);
+  winFrame.add(transomBead);
+
+  const upperBarH = topY - transomY;
+  const upperBarMidY = transomY + upperBarH * 0.5;
+  const slimMuntinGeo = trackGeo(new THREE.BoxGeometry(0.028, upperBarH - 0.04, 0.048));
+  const rosetteGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.014, 10));
+  for (const ux of [-windowW * 0.125, windowW * 0.125]) {
+    const uBar = new THREE.Mesh(slimMuntinGeo, materials.glazingBeadMat);
+    uBar.position.set(ux, upperBarMidY, sashZ);
+    winFrame.add(uBar);
+
+    const rosette = new THREE.Mesh(rosetteGeo, materials.brassMat);
+    rosette.rotation.x = Math.PI / 2;
+    rosette.position.set(ux, transomY, sashZ + 0.05);
+    winFrame.add(rosette);
+  }
+
+  const makeSpandrelGeo = (size: number) => {
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0);
+    shape.lineTo(size, 0);
+    shape.quadraticCurveTo(size * 0.24, -size * 0.18, 0, -size);
+    shape.closePath();
+    return trackGeo(
+      new THREE.ExtrudeGeometry(shape, {
+        depth: 0.036,
+        bevelEnabled: true,
+        bevelThickness: 0.005,
+        bevelSize: 0.004,
+        bevelSegments: 2,
+      }),
+    );
+  };
+  const centerSpandrelGeo = makeSpandrelGeo(0.22);
+  const sideSpandrelGeo = makeSpandrelGeo(0.15);
+  const spandrelY = transomY - 0.028;
+  const spandrelZ = sashZ - 0.012;
+  const addSpandrelPair = (bayLeft: number, bayRight: number, geo: THREE.BufferGeometry) => {
+    const leftSp = new THREE.Mesh(geo, materials.glazingBeadMat);
+    leftSp.position.set(bayLeft, spandrelY, spandrelZ);
+    winFrame.add(leftSp);
+
+    const rightSp = new THREE.Mesh(geo, materials.glazingBeadMat);
+    rightSp.scale.x = -1;
+    rightSp.position.set(bayRight, spandrelY, spandrelZ);
+    winFrame.add(rightSp);
+  };
+  addSpandrelPair(leftMullionX + 0.026, rightMullionX - 0.026, centerSpandrelGeo);
+  addSpandrelPair(localLeftX + sashFrameThick, leftMullionX - 0.026, sideSpandrelGeo);
+  addSpandrelPair(rightMullionX + 0.026, localRightX - sashFrameThick, sideSpandrelGeo);
+
+  // Brass casement latch on the right mullion
+  const latchGroup = new THREE.Group();
+  latchGroup.position.set(rightMullionX, 1.08, sashZ + 0.056);
+  const latchPlate = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.018, 0.125, 6, 10)), materials.brassMat);
+  latchPlate.scale.set(1.0, 1.0, 0.45);
+  latchGroup.add(latchPlate);
+  const handleCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.008, 0.024),
+    new THREE.Vector3(0.004, -0.012, 0.052),
+    new THREE.Vector3(0.008, -0.068, 0.056),
+    new THREE.Vector3(0.004, -0.118, 0.046),
+  ]);
+  latchGroup.add(
+    new THREE.Mesh(trackGeo(new THREE.TubeGeometry(handleCurve, 12, 0.011, 8, false)), materials.brassMat),
+  );
+  winFrame.add(latchGroup);
+
+  // Subtle warm fairy light garland draped along the right-window transom bar
+  const garlandPoints: THREE.Vector3[] = [];
+  const bulbGeo = trackGeo(new THREE.SphereGeometry(0.022, 10, 8));
+  const garlandStartX = localLeftX + 0.16;
+  const garlandEndX = localRightX - 0.16;
+  const segTotal = 30;
+  for (let i = 0; i <= segTotal; i++) {
+    const t = i / segTotal;
+    const x = garlandStartX + t * (garlandEndX - garlandStartX);
+    const bayPhase = (t * 3) % 1;
+    const sag = Math.sin(bayPhase * Math.PI) * 0.18;
+    const y = transomY - 0.03 - sag;
+    const z = sashZ + 0.072;
+    garlandPoints.push(new THREE.Vector3(x, y, z));
+
+    if (i > 0 && i < segTotal && i % 3 === 0) {
+      const bulb = new THREE.Mesh(bulbGeo, materials.fairyBulbMat);
+      bulb.position.set(x, y - 0.02, z + 0.008);
+      winFrame.add(bulb);
+
+      const halo = new THREE.Sprite(materials.fairyHaloMat);
+      halo.position.set(x, y - 0.02, z + 0.016);
+      halo.scale.set(0.22, 0.22, 1);
+      winFrame.add(halo);
+    }
+  }
+  const garlandWire = new THREE.Mesh(
+    trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(garlandPoints), 36, 0.0055, 6, false)),
+    materials.fairyWireMat,
+  );
+  winFrame.add(garlandWire);
+
+  // Cozy candle trio resting on the oiled-walnut right windowsill
+  const sillTopY = sillY + 0.042;
+  const animatedCandles: Array<{
+    flame: THREE.Mesh;
+    halo: THREE.Sprite;
+    haloBaseScale: number;
+    phase: number;
+  }> = [];
+  const addSillCandle = (
+    lx: number,
+    lz: number,
+    radius: number,
+    height: number,
+    style: 'cream' | 'honey' | 'jar',
+    phase: number,
+  ) => {
+    const cg = new THREE.Group();
+    cg.position.set(lx, sillTopY, lz);
+
+    const dish = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(radius * 1.18, radius * 1.05, 0.014, 16)),
+      materials.brassMat,
+    );
+    dish.position.y = 0.007;
+    cg.add(dish);
+
+    const bodyMat =
+      style === 'jar'
+        ? materials.amberJarMat
+        : style === 'honey'
+          ? materials.honeyWaxMat
+          : materials.creamWaxMat;
+    const body = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(radius, radius * 0.96, height, 16)),
+      bodyMat,
+    );
+    body.position.y = 0.014 + height * 0.5;
+    cg.add(body);
+
+    const flameH = Math.max(0.068, Math.min(0.105, radius * 0.92));
+    const flame = new THREE.Mesh(
+      trackGeo(new THREE.ConeGeometry(radius * 0.28, flameH, 10)),
+      materials.flameMat,
+    );
+    flame.position.y = 0.014 + height + flameH * 0.44;
+    cg.add(flame);
+
+    const haloScale = 0.34 + radius * 1.75;
+    const halo = new THREE.Sprite(materials.candleHaloMat);
+    halo.position.set(0, 0.014 + height + flameH * 0.5, 0.015);
+    halo.scale.set(haloScale, haloScale, 1);
+    cg.add(halo);
+
+    winFrame.add(cg);
+    animatedCandles.push({ flame, halo, haloBaseScale: haloScale, phase });
+  };
+  addSillCandle(localLeftX + 0.54, -0.14, 0.086, 0.30, 'cream', 1.1);
+  addSillCandle(localLeftX + 0.80, -0.09, 0.084, 0.18, 'jar', 2.8);
+  addSillCandle(localRightX - 0.62, -0.12, 0.082, 0.24, 'honey', 4.2);
+
+  // 3. Exterior sloped metal drip sill + lush 3D sculpted snow pillow resting outside the glass
+  const exteriorLedgeW = windowW + EXTERIOR_LEDGE_LAYOUT.ledgeOverhangX * 2;
+  const exteriorLedgeD = EXTERIOR_LEDGE_LAYOUT.ledgeDepth;
+  const exteriorLedge = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(exteriorLedgeW, 0.062, exteriorLedgeD)),
+    materials.exteriorLedgeMat,
+  );
+  exteriorLedge.position.set(0, bottomY - 0.032, localGlassZ - exteriorLedgeD * 0.5 + 0.01);
+  exteriorLedge.rotation.x = Math.atan2(EXTERIOR_LEDGE_LAYOUT.ledgeSlopeDrop, exteriorLedgeD);
+  winFrame.add(exteriorLedge);
+
+  const snowPillowW = windowW + 0.14;
+  const snowPillowD = exteriorLedgeD + 0.06;
+  const snowPillowGeo = trackGeo(new THREE.BoxGeometry(snowPillowW, 1, snowPillowD, 40, 2, 12));
+  const spPos = snowPillowGeo.attributes.position as THREE.BufferAttribute;
+  const spUv = snowPillowGeo.attributes.uv as THREE.BufferAttribute;
+  const baseBottomY = bottomY - 0.02;
+  for (let i = 0; i < spPos.count; i++) {
+    const lx = spPos.getX(i);
+    const ly = spPos.getY(i);
+    const lz = spPos.getZ(i);
+    const u = (lx + snowPillowW * 0.5) / snowPillowW;
+    const depthT = 1 - (lz + snowPillowD * 0.5) / snowPillowD;
+    const ledgeDrop = depthT * EXTERIOR_LEDGE_LAYOUT.ledgeSlopeDrop;
+    const snowH = evaluateWindowSnowHeight(u, depthT) * 0.62;
+    const midRound = Math.sin((ly + 0.5) * Math.PI);
+    const overhangZ = depthT > 0.82 ? -midRound * 0.034 * ((depthT - 0.82) / 0.18) : 0;
+    const yFraction = ly + 0.5;
+    spPos.setXYZ(i, lx, baseBottomY - ledgeDrop + yFraction * snowH, lz + overhangZ);
+    spUv.setXY(i, u, 1 - depthT);
+  }
+  spPos.needsUpdate = true;
+  spUv.needsUpdate = true;
+  snowPillowGeo.computeVertexNormals();
+
+  const outerSnowPillow = new THREE.Mesh(snowPillowGeo, materials.exteriorSnowMat);
+  outerSnowPillow.position.set(0, 0, localGlassZ - snowPillowD * 0.5 - 0.015);
+  winFrame.add(outerSnowPillow);
+
+  // Delicate snow ribbon nestled along the exterior transom bar
+  const transomSnowGeo = trackGeo(new THREE.BoxGeometry(windowW - 0.16, 0.044, 0.064, 24, 1, 3));
+  const transomSnow = new THREE.Mesh(transomSnowGeo, materials.exteriorSnowMat);
+  transomSnow.position.set(0, transomY + 0.04, localGlassZ - 0.036);
+  winFrame.add(transomSnow);
+
+  // Frosted winter glass pane (clear center, delicate icy filigree at corners & bottom rim)
+  const glassPane = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(windowW - 0.08, windowH - 0.08)),
+    materials.glassMat,
+  );
+  glassPane.position.set(0, windowMidY, localGlassZ);
+  glassPane.renderOrder = 4;
+  winFrame.add(glassPane);
+
+  // Dedicated invisible click proxy right over the right window so clicking glides camera to admire the view
+  const hitProxy = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(windowW, windowH)),
+    trackMat(new THREE.MeshBasicMaterial({ visible: false })),
+  );
+  hitProxy.position.set(0, windowMidY, localWallFrontZ + 0.02);
+  hitProxy.userData.isRightWindow = true;
+  winFrame.add(hitProxy);
+
+  // 4. Sculpted 3D under-window exterior snowbank sloping smoothly out toward the snowy street in the photo
+  const bankDepth = Math.abs(snowBankFarX - snowBankNearX);
+  const bankWidth = windowW + 9.2;
+  const bankGeo = trackGeo(new THREE.PlaneGeometry(bankWidth, bankDepth, 36, 16));
+  bankGeo.rotateX(-Math.PI / 2);
+  const bPos = bankGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < bPos.count; i++) {
+    const bx = bPos.getX(i);
+    const bz = bPos.getZ(i);
+    const u = (bx + bankWidth * 0.5) / bankWidth;
+    // local +Z is near the window, local -Z is outward toward the vista
+    const depthT = 1 - (bz + bankDepth * 0.5) / bankDepth;
+    const elevY = evaluateUnderWindowSnowBankY(u, depthT, snowBankTopY, snowBankFarY);
+    bPos.setY(i, elevY);
+  }
+  bPos.needsUpdate = true;
+  bankGeo.computeVertexNormals();
+
+  const snowBankMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: SHARED_EXTERIOR_PALETTE.lamp.snowBankHex,
+      fog: false,
+    }),
+  );
+  const underWindowSnowBank = new THREE.Mesh(bankGeo, snowBankMat);
+  underWindowSnowBank.position.set(0, 0, -((snowBankNearX + snowBankFarX) * 0.5 - wallInnerX));
+  winFrame.add(underWindowSnowBank);
+
+  // 5. Gently Concave Perspective-Processed Winter Courtyard Cyclorama (real 3D depth outside the glass!)
+  const vistaProcessor = createRightWindowVistaProcessor(anisotropy, onTextureReady);
+  trackTex(vistaProcessor.texture);
+
+  const vistaGeo = trackGeo(new THREE.PlaneGeometry(vistaWidthZ, vistaHeightY, 44, 16));
+  const vPos = vistaGeo.attributes.position as THREE.BufferAttribute;
+  const baseLocalDepth = vistaDistanceX - wallInnerX;
+  for (let i = 0; i < vPos.count; i++) {
+    const vx = vPos.getX(i);
+    const u = (vx + vistaWidthZ * 0.5) / vistaWidthZ;
+    // Curve edges smoothly inward (+Z in winFrame local space = closer to room -X)
+    const worldX = evaluateRightVistaCurveX(u, vistaDistanceX, vistaCurveDepth);
+    const curveForwardOffset = vistaDistanceX - worldX;
+    vPos.setZ(i, curveForwardOffset);
+  }
+  vPos.needsUpdate = true;
+  vistaGeo.computeVertexNormals();
+
+  const vistaMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: vistaProcessor.texture,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  const vistaMesh = new THREE.Mesh(vistaGeo, vistaMat);
+  vistaMesh.position.set(0, vistaCenterY, -baseLocalDepth);
+  vistaMesh.renderOrder = 0;
+  winFrame.add(vistaMesh);
+
+  // 5b. Matching mid-depth translucent winter mist veil & exterior top icicles (echoes back window depth)
+  const mistCanvas = document.createElement('canvas');
+  mistCanvas.width = 256;
+  mistCanvas.height = 128;
+  const mCtx = mistCanvas.getContext('2d')!;
+  const mGrad = mCtx.createLinearGradient(0, 0, 0, 128);
+  mGrad.addColorStop(0.0, 'rgba(255,255,255,0)');
+  mGrad.addColorStop(0.48, 'rgba(255,255,255,0.08)');
+  mGrad.addColorStop(0.80, 'rgba(255,255,255,0.22)');
+  mGrad.addColorStop(1.0, 'rgba(255,255,255,0.34)');
+  mCtx.fillStyle = mGrad;
+  mCtx.fillRect(0, 0, 256, 128);
+  const rightMistTex = trackTex(new THREE.CanvasTexture(mistCanvas));
+  rightMistTex.colorSpace = THREE.SRGBColorSpace;
+
+  const rightMistMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: SHARED_EXTERIOR_PALETTE.lamp.mistHex,
+      map: rightMistTex,
+      transparent: true,
+      opacity: SHARED_EXTERIOR_PALETTE.lamp.mistOpacity,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  const rightMistPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(14.0, 7.6)), rightMistMat);
+  rightMistPlane.position.set(0, 0.85, -3.65);
+  rightMistPlane.renderOrder = 1;
+  winFrame.add(rightMistPlane);
+
+  const icicleMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xdbe9fb,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  const icicleCount = 12;
+  for (let i = 0; i < icicleCount; i++) {
+    const frac = (i + 0.5) / icicleCount;
+    const ix = localLeftX + 0.24 + frac * (windowW - 0.48);
+    const len = 0.09 + ((i * 29) % 10) * 0.015;
+    const rad = 0.013 + (i % 3) * 0.004;
+    const icicle = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(rad, len, 6)), icicleMat);
+    icicle.rotation.x = Math.PI;
+    icicle.position.set(ix, topY - 0.06 - len * 0.5, localGlassZ - 0.06);
+    icicle.renderOrder = 2;
+    winFrame.add(icicle);
+  }
+
+  // 6. Dedicated falling 3D exterior snow drifting outside the right window between glass & apartment building
+  const rightSnowField: SnowFieldData = createSnowField(220, snowBounds, 202699);
+  const snowGeo = trackGeo(new THREE.BufferGeometry());
+  const snowPosAttr = new THREE.BufferAttribute(rightSnowField.positions, 3);
+  snowPosAttr.setUsage(THREE.DynamicDrawUsage);
+  snowGeo.setAttribute('position', snowPosAttr);
+
+  const rightSnowMat = trackMat(
+    new THREE.PointsMaterial({
+      color: 0xf4f8ff,
+      map: materials.flakeTex,
+      size: 0.135,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.90,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      fog: false,
+    }),
+  );
+  const rightSnowPoints = new THREE.Points(snowGeo, rightSnowMat);
+  rightSnowPoints.renderOrder = 3;
+  group.add(rightSnowPoints);
+
+  // Subtle cool winter daylight / blue-hour bounce entering through the right window glass
+  const rightWindowFill = new THREE.PointLight(0x98bde8, 1.05, 9.5, 1.6);
+  rightWindowFill.position.set(wallInnerX - 0.55, 1.95, centerZ);
+  group.add(rightWindowFill);
+
+  const setMood = (mood: RightWindowMood) => {
+    const pal = SHARED_EXTERIOR_PALETTE[mood];
+    vistaProcessor.applyMood(mood);
+    snowBankMat.color.setHex(pal.snowBankHex);
+    rightMistMat.color.setHex(pal.mistHex);
+    rightMistMat.opacity = pal.mistOpacity;
+    if (mood === 'daylight') {
+      rightWindowFill.color.setHex(0xdceafa);
+      rightWindowFill.intensity = 1.55;
+      rightSnowMat.opacity = 0.92;
+    } else if (mood === 'twilight') {
+      rightWindowFill.color.setHex(0x8884d8);
+      rightWindowFill.intensity = 1.15;
+      rightSnowMat.opacity = 0.88;
+    } else {
+      rightWindowFill.color.setHex(0x8cb5ec);
+      rightWindowFill.intensity = 1.08;
+      rightSnowMat.opacity = 0.92;
+    }
+  };
+
+  const update = (dt: number, elapsedSec: number) => {
+    stepSnowField(rightSnowField, dt, elapsedSec);
+    snowPosAttr.needsUpdate = true;
+
+    for (let i = 0; i < animatedCandles.length; i++) {
+      const c = animatedCandles[i];
+      const f =
+        Math.sin(elapsedSec * 7.2 + c.phase) * 0.09 +
+        Math.sin(elapsedSec * 13.1 + c.phase * 1.6) * 0.05;
+      c.flame.scale.set(1 + f * 0.35, 1 + f * 0.72, 1 + f * 0.35);
+      const hs = c.haloBaseScale * (1 + f * 0.14);
+      c.halo.scale.set(hs, hs, 1);
+    }
+  };
+
+  return {
+    group,
+    hitProxy,
+    update,
+    setMood,
+    disposables,
+  };
+}

@@ -145,7 +145,7 @@ export default function App() {
     }
   }, []);
 
-  // Global keyboard navigation (paused while creator modal is open)
+  // Global keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (addModalOpen) return;
@@ -176,6 +176,8 @@ export default function App() {
         handleCameraPreset('frame');
       } else if (e.key === '6') {
         handleCameraPreset('troy');
+      } else if (e.key === '7') {
+        handleCameraPreset('window-right');
       } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
         handleToggleCurtains();
       } else if (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р') {
@@ -201,17 +203,17 @@ export default function App() {
       <div
         ref={canvasMountRef}
         className="absolute inset-0 w-full h-full touch-none"
-        aria-label="Интерактивная 3D-книга. Листайте страницы, приближайте двумя пальцами и вращайте сцену."
+        aria-label="Интерактивная 3D-книга. Листайте страницы касанием, клавишами стрелок или перетаскивайте сцену."
       />
 
-      {/* Minimal Top-Left Editorial Title (zero pills, ultra-compact on phones for max reading area) */}
+      {/* Minimal Top-Left Editorial Title (clean, zero clutter) */}
       <header
         className={`fixed top-0 left-0 right-0 z-10 pointer-events-none px-3.5 sm:px-6 pb-5 bg-gradient-to-b from-[#140e0a]/62 via-[#140e0a]/24 to-transparent transition-opacity duration-200 ${
           hudCollapsed ? 'opacity-0' : 'opacity-100'
         }`}
         style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
       >
-        <h1 className="font-editorial text-lg sm:text-3xl font-semibold tracking-tight text-[#f7f1e7] leading-tight drop-shadow-[0_2px_10px_rgba(12,8,5,0.92)]">
+        <h1 className="font-editorial text-lg sm:text-3xl font-semibold tracking-tight text-[#f7f1e7] leading-tight drop-shadow-[0_2px_10px_rgba(12,8,5,0.92)] truncate">
           Дневник впечатлений
         </h1>
         <p className="mt-0.5 text-[11px] sm:text-[13px] text-[#e3d6c5] tracking-wide drop-shadow-[0_1px_8px_rgba(12,8,5,0.95)] truncate">

@@ -1,3 +1,5 @@
+import { SHARED_EXTERIOR_ALIGNMENT } from './windowHarmonyMath';
+
 export interface SnowBounds {
   xMin: number;
   xMax: number;
@@ -44,7 +46,7 @@ export const WINDOW_ROOM_BOUNDS = {
   },
   exteriorDiorama: {
     skyDomeRadius: 22,
-    groundY: -3.35,
+    groundY: SHARED_EXTERIOR_ALIGNMENT.courtyardGroundY,
     groundNearZ: -2.25,
     groundFarZ: -22.0,
     groundWidth: 44,

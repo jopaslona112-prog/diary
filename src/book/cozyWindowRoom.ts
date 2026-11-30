@@ -9,6 +9,7 @@ import {
 import { resolvePublicAssetUrl } from './assetUrl';
 import { createAmbientDustMotes } from './ambientDust';
 import { createExteriorCourtyardDiorama } from './exteriorDiorama';
+import { createRightSideWindow } from './rightWindowBackdrop';
 import { createSnowField, stepSnowField, WINDOW_ROOM_BOUNDS, type SnowFieldData } from './snowMath';
 import {
   EXTERIOR_LEDGE_LAYOUT,
@@ -21,6 +22,7 @@ export type RoomLightingMood = 'lamp' | 'daylight' | 'twilight';
 export interface CozyWindowRoomRig {
   root: THREE.Group;
   curtainHitMeshes: THREE.Mesh[];
+  rightWindowHitProxy: THREE.Mesh;
   update: (dt: number, elapsedSec: number) => void;
   setMood: (mood: RoomLightingMood) => void;
   setPixelRatio: (pixelRatio: number) => void;
@@ -1045,17 +1047,12 @@ export function createCozyWindowRoom(
   headerWall.receiveShadow = true;
   root.add(headerWall);
 
-  // Side return walls in the exact same wallpaper so orbiting keeps the cozy room enclosed
+  // Left return wall in the exact same wallpaper (right wall hosts the second winter window below)
   const sideReturnGeo = trackGeo(new THREE.BoxGeometry(0.24, roomHeight + 1.2, 10.6));
   const leftReturn = new THREE.Mesh(sideReturnGeo, wallMat);
   leftReturn.position.set(-roomHalfWidth, roomHeight * 0.5 - 0.5, wallFrontZ + 5.1);
   leftReturn.receiveShadow = true;
   root.add(leftReturn);
-
-  const rightReturn = new THREE.Mesh(sideReturnGeo, wallMat);
-  rightReturn.position.set(roomHalfWidth, roomHeight * 0.5 - 0.5, wallFrontZ + 5.1);
-  rightReturn.receiveShadow = true;
-  root.add(rightReturn);
 
   // 1b. Hand-painted fox-in-black-star mural seamlessly blended directly onto the left wallpaper
   const muralPlane = new THREE.Mesh(
@@ -1850,6 +1847,35 @@ export function createCozyWindowRoom(
   snowPoints.renderOrder = 3;
   root.add(snowPoints);
 
+  // 9a. Handcrafted right-wall winter window with perspective-processed courtyard view & exterior snow
+  const rightWindow = createRightSideWindow(
+    {
+      wallMat,
+      woodTrimMat,
+      glazingBeadMat,
+      sillWoodMat,
+      revealMat,
+      brassMat,
+      darkGoldMat,
+      exteriorLedgeMat,
+      exteriorSnowMat,
+      glassMat,
+      fairyHaloMat,
+      fairyBulbMat,
+      fairyWireMat,
+      creamWaxMat,
+      honeyWaxMat,
+      amberJarMat,
+      flameMat,
+      candleHaloMat,
+      flakeTex,
+    },
+    anisotropy,
+    onTextureReady,
+  );
+  root.add(rightWindow.group);
+  disposables.push(...rightWindow.disposables);
+
   // 9b. Floating warm indoor dust motes & soft golden air-light particles illuminating room depth
   const ambientDust = createAmbientDustMotes(pixelRatio, 240);
   root.add(ambientDust.points);
@@ -1892,6 +1918,7 @@ export function createCozyWindowRoom(
 
   const setMood = (mood: RoomLightingMood) => {
     exteriorDiorama.setMood(mood);
+    rightWindow.setMood(mood);
     ambientDust.setMood(mood);
 
     if (mood === 'daylight') {
@@ -1937,6 +1964,7 @@ export function createCozyWindowRoom(
 
     ambientDust.update(dt, elapsedSec);
     exteriorDiorama.update(elapsedSec);
+    rightWindow.update(dt, elapsedSec);
 
     // Smooth spring animation whenever curtains are opening or closing
     const targetClose = curtainsClosed ? 1 : 0;
@@ -1975,6 +2003,7 @@ export function createCozyWindowRoom(
   return {
     root,
     curtainHitMeshes,
+    rightWindowHitProxy: rightWindow.hitProxy,
     update,
     setMood,
     setPixelRatio: ambientDust.setPixelRatio,
