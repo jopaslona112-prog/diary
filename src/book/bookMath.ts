@@ -316,7 +316,8 @@ export type ResponsiveCameraPresetKey =
   | 'reading-right'
   | 'binding'
   | 'plush'
-  | 'frame';
+  | 'frame'
+  | 'troy';
 
 export interface ResponsiveCameraFrame {
   pos: [number, number, number];
@@ -473,6 +474,7 @@ export function computeResponsiveCameraFrame(
     binding: 1.50,
     plush: 1.18,
     frame: 1.26,
+    troy: 1.72,
   };
   const targetOffsetByPreset: Record<
     Exclude<ResponsiveCameraPresetKey, 'reading-left' | 'reading-right'>,
@@ -483,6 +485,7 @@ export function computeResponsiveCameraFrame(
     binding: [0.0, 0.0, 0.22],
     plush: [0.0, -0.08, 0.0],
     frame: [0.0, -0.07, 0.0],
+    troy: [0.04, -0.02, 0.08],
   };
 
   const distScale = 1 + (distanceMultByPreset[preset] - 1) * blend;

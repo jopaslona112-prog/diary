@@ -174,6 +174,8 @@ export default function App() {
         handleCameraPreset('plush');
       } else if (e.key === '5') {
         handleCameraPreset('frame');
+      } else if (e.key === '6') {
+        handleCameraPreset('troy');
       } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
         handleToggleCurtains();
       } else if (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р') {

@@ -70,6 +70,7 @@ const DESKTOP_CAMERA_OPTIONS: Array<{ id: CameraPresetId; label: string }> = [
   { id: 'binding', label: 'Переплёт' },
   { id: 'plush', label: 'Фигурка' },
   { id: 'frame', label: 'Рамка' },
+  { id: 'troy', label: 'Троя' },
 ];
 
 const MOBILE_CAMERA_OPTIONS: Array<{ id: CameraPresetId; label: string }> = [
@@ -78,6 +79,7 @@ const MOBILE_CAMERA_OPTIONS: Array<{ id: CameraPresetId; label: string }> = [
   { id: 'studio', label: 'Обзор' },
   { id: 'plush', label: 'Фигурка' },
   { id: 'frame', label: 'Рамка' },
+  { id: 'troy', label: 'Троя' },
 ];
 
 const LIGHTING_OPTIONS: Array<{ id: LightingMoodId; label: string }> = [
@@ -122,7 +124,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     <div
       className="fixed bottom-0 md:bottom-4 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center pointer-events-none px-2 md:px-0"
       style={{
-        width: showAddPage ? 'min(1140px, 100vw)' : 'min(980px, 100vw)',
+        width: showAddPage ? 'min(1200px, 100vw)' : 'min(1040px, 100vw)',
         paddingBottom: 'max(0.45rem, env(safe-area-inset-bottom))',
       }}
     >
@@ -312,7 +314,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           <div
             role="group"
             aria-label="Ракурс камеры"
-            className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[#231915]"
+            className="grid grid-cols-6 gap-1 p-1 rounded-xl bg-[#231915]"
           >
             {MOBILE_CAMERA_OPTIONS.map((opt) => {
               const active = cameraPreset === opt.id;

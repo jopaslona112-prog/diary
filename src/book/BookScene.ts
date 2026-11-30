@@ -34,6 +34,8 @@ import {
 } from './photoFrame';
 import { createCozyWindowRoom, type CozyWindowRoomRig } from './cozyWindowRoom';
 import { WINDOW_ROOM_BOUNDS } from './snowMath';
+import { createTroyDiorama, type TroyDioramaRig } from './troyDiorama';
+import { EXTENDED_DESK_METRICS, TROY_DIORAMA_PLACEMENT } from './troyDioramaMath';
 import {
   createContactShadowTexture,
   createFaceTexture,
@@ -51,7 +53,8 @@ export type CameraPresetId =
   | 'reading-right'
   | 'binding'
   | 'plush'
-  | 'frame';
+  | 'frame'
+  | 'troy';
 export type LightingMoodId = 'lamp' | 'daylight' | 'twilight';
 
 export interface BookSceneCallbacks {
@@ -83,8 +86,8 @@ const VERTS_PER_SIDE = (SEG_X + 1) * (SEG_Z + 1);
 
 const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; target: [number, number, number] }> = {
   studio: {
-    pos: [-0.20, 4.02, 5.42],
-    target: [-0.20, 0.40, -0.24],
+    pos: [-0.52, 4.24, 5.96],
+    target: [-0.58, 0.40, -0.24],
   },
   reading: {
     pos: [0.0, 5.45, 0.45],
@@ -109,6 +112,10 @@ const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; ta
   frame: {
     pos: [-1.42, 1.08, 1.08],
     target: [-2.84, 0.48, -0.96],
+  },
+  troy: {
+    pos: [...TROY_DIORAMA_PLACEMENT.cameraPos],
+    target: [...TROY_DIORAMA_PLACEMENT.cameraTarget],
   },
 };
 
@@ -215,6 +222,7 @@ export class BookScene {
   private plushNod = 0;
   private photoFrameRig?: PhotoFrameRig;
   private windowRoomRig?: CozyWindowRoomRig;
+  private troyRig?: TroyDioramaRig;
   private elapsedSec = 0;
   private leaves: LeafRuntime[] = [];
   private hitMeshes: THREE.Object3D[] = [];
@@ -234,6 +242,7 @@ export class BookScene {
   private hoveredLeafIndex = -1;
   private hoveringPlush = false;
   private hoveringFrame = false;
+  private hoveringTroy = false;
   private hoveringCurtain = false;
 
   // On-demand render scheduler with afterDraw pacing on software WebGL
@@ -322,8 +331,8 @@ export class BookScene {
     this.controls.maxDistance = startPortraitMobile ? 13.4 : 8.6;
     this.controls.minPolarAngle = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.43;
-    this.controls.minAzimuthAngle = -Math.PI * 0.32;
-    this.controls.maxAzimuthAngle = Math.PI * 0.32;
+    this.controls.minAzimuthAngle = -Math.PI * 0.42;
+    this.controls.maxAzimuthAngle = Math.PI * 0.42;
     this.applyTouchControlsForPreset(this.activeCameraPreset, width, height);
     this.controls.update();
 
@@ -333,11 +342,11 @@ export class BookScene {
       this.userHasOrbited = true;
     });
     this.controls.addEventListener('change', () => {
-      // Restrict camera & pan target tightly inside the intimate room study zone
-      this.controls.target.x = Math.max(-2.75, Math.min(2.75, this.controls.target.x));
+      // Restrict camera & pan target inside the study desk zone (including extended left Troy wing)
+      this.controls.target.x = Math.max(-6.25, Math.min(2.75, this.controls.target.x));
       this.controls.target.y = Math.max(0.05, Math.min(1.35, this.controls.target.y));
       this.controls.target.z = Math.max(-1.45, Math.min(1.45, this.controls.target.z));
-      this.camera.position.x = Math.max(-5.4, Math.min(5.4, this.camera.position.x));
+      this.camera.position.x = Math.max(-6.85, Math.min(5.4, this.camera.position.x));
       this.camera.position.y = Math.max(0.55, Math.min(7.8, this.camera.position.y));
       this.camera.position.z = Math.max(
         WINDOW_ROOM_BOUNDS.wallFrontZ + 0.55,
@@ -391,11 +400,10 @@ export class BookScene {
     this.keyLight.shadow.mapSize.set(1024, 1024);
     this.keyLight.shadow.camera.near = 1;
     this.keyLight.shadow.camera.far = 20;
-    const d = 5.5;
-    this.keyLight.shadow.camera.left = -d;
-    this.keyLight.shadow.camera.right = d;
-    this.keyLight.shadow.camera.top = d;
-    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.camera.left = -8.4;
+    this.keyLight.shadow.camera.right = 5.6;
+    this.keyLight.shadow.camera.top = 5.5;
+    this.keyLight.shadow.camera.bottom = -5.5;
     this.keyLight.shadow.bias = -0.0005;
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
@@ -406,10 +414,16 @@ export class BookScene {
   }
 
   private setupDeskAndProps(): void {
-    // 1. Compact, warm walnut study desk nestled right beneath the snowy window wall
+    // 1. Warm walnut study desk extended leftward all the way flush to the left room wall
     const { map: woodMap, bumpMap: woodBump } = createWoodDeskTextures(this.maxAnisotropy);
-    woodMap.repeat.set(1.65, 1.0);
-    woodBump.repeat.set(1.65, 1.0);
+    const deskWidth = EXTENDED_DESK_METRICS.deskWidth;
+    const deskDepth = EXTENDED_DESK_METRICS.deskDepth;
+    const deskThickness = EXTENDED_DESK_METRICS.deskThickness;
+    const deskCenterX = EXTENDED_DESK_METRICS.deskCenterX;
+    const deskCenterZ = EXTENDED_DESK_METRICS.deskCenterZ;
+    const woodRepeatX = 1.65 * (deskWidth / WINDOW_ROOM_BOUNDS.deskWidth);
+    woodMap.repeat.set(woodRepeatX, 1.0);
+    woodBump.repeat.set(woodRepeatX, 1.0);
     const deskMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: woodMap,
@@ -419,30 +433,26 @@ export class BookScene {
       metalness: 0.02,
       envMapIntensity: 0.24,
     });
-    const deskWidth = WINDOW_ROOM_BOUNDS.deskWidth;
-    const deskDepth = WINDOW_ROOM_BOUNDS.deskDepth;
-    const deskThickness = 0.14;
-    const deskCenterZ = WINDOW_ROOM_BOUNDS.deskBackZ + deskDepth * 0.5;
     const desk = new THREE.Mesh(new THREE.BoxGeometry(deskWidth, deskThickness, deskDepth), deskMat);
-    desk.position.set(0, -deskThickness * 0.5, deskCenterZ);
+    desk.position.set(deskCenterX, -deskThickness * 0.5, deskCenterZ);
     desk.receiveShadow = true;
     this.scene.add(desk);
 
-    // Subtle recessed wooden desk apron & dark room floor below so the compact desk looks authentically crafted
+    // Recessed wooden desk apron & dark room floor beneath the extended walnut desktop
     const deskApronMat = new THREE.MeshStandardMaterial({
       color: 0x261710,
       roughness: 0.88,
       metalness: 0.02,
     });
     const deskApron = new THREE.Mesh(
-      new THREE.BoxGeometry(deskWidth - 0.36, 0.34, deskDepth - 0.32),
+      new THREE.BoxGeometry(deskWidth - 0.24, 0.34, deskDepth - 0.32),
       deskApronMat,
     );
-    deskApron.position.set(0, -deskThickness - 0.17, deskCenterZ);
+    deskApron.position.set(deskCenterX, -deskThickness - 0.17, deskCenterZ);
     this.scene.add(deskApron);
 
     const floorMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(18, 16),
+      new THREE.PlaneGeometry(22, 16),
       new THREE.MeshStandardMaterial({
         color: 0x1d130e,
         roughness: 0.92,
@@ -450,7 +460,7 @@ export class BookScene {
       }),
     );
     floorMesh.rotation.x = -Math.PI / 2;
-    floorMesh.position.set(0, -1.65, 2.5);
+    floorMesh.position.set(-1.4, -1.65, 2.5);
     this.scene.add(floorMesh);
 
     // 1b. Cozy warm-lit interior study room wall, recessed wooden window, falling snow & floating dust motes
@@ -503,6 +513,25 @@ export class BookScene {
       FRAME_DESK_PLACEMENT.z - Math.cos(FRAME_DESK_PLACEMENT.rotationY) * 0.2,
     );
     this.scene.add(frameShadow);
+
+    // 3b. Handcrafted miniature Battle of Troy & Trojan Horse tabletop diorama on the extended left wing
+    const troyRig = createTroyDiorama(this.maxAnisotropy);
+    troyRig.root.position.set(TROY_DIORAMA_PLACEMENT.centerX, 0, TROY_DIORAMA_PLACEMENT.centerZ);
+    this.scene.add(troyRig.root);
+    this.troyRig = troyRig;
+
+    const troyShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(TROY_DIORAMA_PLACEMENT.width + 0.34, TROY_DIORAMA_PLACEMENT.depth + 0.34),
+      new THREE.MeshBasicMaterial({
+        map: shadowTex,
+        transparent: true,
+        opacity: 0.56,
+        depthWrite: false,
+      }),
+    );
+    troyShadow.rotation.x = -Math.PI / 2;
+    troyShadow.position.set(TROY_DIORAMA_PLACEMENT.centerX, 0.007, TROY_DIORAMA_PLACEMENT.centerZ);
+    this.scene.add(troyShadow);
 
     // 4. Handcrafted seated 3D chibi plush figurine nestled beside the upper-right corner of the book
     const plushRig = createPlushDoll(this.maxAnisotropy);
@@ -1044,6 +1073,7 @@ export class BookScene {
 
     this.renderer.toneMappingExposure = mood.exposure;
     this.windowRoomRig?.setMood(moodId);
+    this.troyRig?.setMood(moodId);
     this.requestRender();
   }
 
@@ -1175,6 +1205,15 @@ export class BookScene {
       return;
     }
 
+    // Clicking the Battle of Troy miniature diorama glides the camera over to inspect it
+    if (
+      this.troyRig &&
+      this.raycaster.intersectObject(this.troyRig.hitProxy, false).length > 0
+    ) {
+      this.setCameraPreset('troy');
+      return;
+    }
+
     const hits = this.raycaster.intersectObjects(this.hitMeshes, false);
     if (hits.length === 0) {
       // Clicking or tapping directly on either draped curtain smoothly opens or closes them
@@ -1243,7 +1282,14 @@ export class BookScene {
         this.photoFrameRig &&
         this.raycaster.intersectObject(this.photoFrameRig.hitProxy, false).length > 0,
     );
-    const hits = overPlush || overFrame ? [] : this.raycaster.intersectObjects(this.hitMeshes, false);
+    const overTroy = Boolean(
+      !overPlush &&
+        !overFrame &&
+        this.troyRig &&
+        this.raycaster.intersectObject(this.troyRig.hitProxy, false).length > 0,
+    );
+    const hits =
+      overPlush || overFrame || overTroy ? [] : this.raycaster.intersectObjects(this.hitMeshes, false);
 
     let nextHovered = -1;
     if (hits.length > 0) {
@@ -1262,6 +1308,7 @@ export class BookScene {
     const overCurtain = Boolean(
       !overPlush &&
         !overFrame &&
+        !overTroy &&
         hits.length === 0 &&
         this.windowRoomRig &&
         this.raycaster.intersectObjects(this.windowRoomRig.curtainHitMeshes, false).length > 0,
@@ -1271,14 +1318,16 @@ export class BookScene {
       nextHovered !== this.hoveredLeafIndex ||
       overPlush !== this.hoveringPlush ||
       overFrame !== this.hoveringFrame ||
+      overTroy !== this.hoveringTroy ||
       overCurtain !== this.hoveringCurtain
     ) {
       this.hoveredLeafIndex = nextHovered;
       this.hoveringPlush = overPlush;
       this.hoveringFrame = overFrame;
+      this.hoveringTroy = overTroy;
       this.hoveringCurtain = overCurtain;
       this.renderer.domElement.style.cursor =
-        nextHovered >= 0 || overPlush || overFrame || overCurtain ? 'pointer' : 'grab';
+        nextHovered >= 0 || overPlush || overFrame || overTroy || overCurtain ? 'pointer' : 'grab';
 
       this.leaves.forEach((leaf, idx) => {
         const shouldLift = idx === nextHovered && !leaf.spec.isCover;
@@ -1427,10 +1476,11 @@ export class BookScene {
       this.plushRig.headGroup.rotation.x = this.plushSquish * 0.22;
     }
 
-    // 4. Advance falling snow outside the cozy window & gentle candle/fairy-light shimmer
-    if (this.windowRoomRig) {
+    // 4. Advance falling snow outside the cozy window, candle shimmer & miniature Troy animations
+    if (this.windowRoomRig || this.troyRig) {
       this.elapsedSec += dt;
-      this.windowRoomRig.update(dt, this.elapsedSec);
+      this.windowRoomRig?.update(dt, this.elapsedSec);
+      this.troyRig?.update(this.elapsedSec);
       anyActive = true;
     }
 
@@ -1522,6 +1572,7 @@ export class BookScene {
     this.plushRig?.disposables.forEach((d) => d.dispose());
     this.photoFrameRig?.disposables.forEach((d) => d.dispose());
     this.windowRoomRig?.disposables.forEach((d) => d.dispose());
+    this.troyRig?.disposables.forEach((d) => d.dispose());
     this.linenBump?.dispose();
     this.paperBump?.dispose();
 
