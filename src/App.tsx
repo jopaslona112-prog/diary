@@ -35,8 +35,11 @@ export default function App() {
   const [weatherMode, setWeatherMode] = useState<WeatherOverlayMode>('none');
   const [curtainsClosed, setCurtainsClosed] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [pageAudioCount, setPageAudioCount] = useState<number>(0);
   const [troyAudioState, setTroyAudioState] = useState<TroyAudioProximityState>('silent');
   const [twilightOwlState, setTwilightOwlState] = useState<TwilightOwlState>('away');
+  const [owlInteractionCount, setOwlInteractionCount] = useState<number>(0);
+  const [lastOwlReaction, setLastOwlReaction] = useState<string>('none');
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -72,6 +75,9 @@ export default function App() {
       onCameraPresetChange: (preset) => {
         setCameraPreset(preset);
       },
+      onLightingMoodChange: (mood) => {
+        setLightingMood(mood);
+      },
       onCurtainsChange: (closed) => {
         setCurtainsClosed(closed);
       },
@@ -80,6 +86,13 @@ export default function App() {
       },
       onTwilightOwlStateChange: (state) => {
         setTwilightOwlState(state);
+      },
+      onOwlInteraction: (count, kind) => {
+        setOwlInteractionCount(count);
+        setLastOwlReaction(kind);
+      },
+      onPageAudioPlay: (count) => {
+        setPageAudioCount(count);
       },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
@@ -200,6 +213,8 @@ export default function App() {
         handleCameraPreset('troy');
       } else if (e.key === '7') {
         handleCameraPreset('window-right');
+      } else if (e.key === '8') {
+        handleCameraPreset('owl');
       } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
         handleToggleCurtains();
       } else if (e.key === 'w' || e.key === 'W' || e.key === 'ц' || e.key === 'Ц') {
@@ -227,6 +242,10 @@ export default function App() {
       data-weather={weatherMode}
       data-troy-audio={troyAudioState}
       data-twilight-owl={twilightOwlState}
+      data-owl-interactions={owlInteractionCount}
+      data-owl-reaction={lastOwlReaction}
+      data-audio-enabled={String(audioEnabled)}
+      data-page-audio-count={pageAudioCount}
       data-curtains={curtainsClosed ? 'closed' : 'open'}
       data-hud-collapsed={String(hudCollapsed)}
     >

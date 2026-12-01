@@ -76,6 +76,7 @@ const DESKTOP_CAMERA_OPTIONS: Array<{ id: CameraPresetId; label: string }> = [
   { id: 'frame', label: 'Рамка' },
   { id: 'troy', label: 'Троя' },
   { id: 'window-right', label: 'Окно' },
+  { id: 'owl', label: 'Сова' },
 ];
 
 const MOBILE_CAMERA_OPTIONS: Array<{ id: CameraPresetId; label: string }> = [
@@ -83,6 +84,7 @@ const MOBILE_CAMERA_OPTIONS: Array<{ id: CameraPresetId; label: string }> = [
   { id: 'reading-right', label: 'Правая' },
   { id: 'studio', label: 'Обзор' },
   { id: 'window-right', label: 'Окно' },
+  { id: 'owl', label: 'Сова' },
   { id: 'troy', label: 'Троя' },
   { id: 'plush', label: 'Фигурка' },
   { id: 'frame', label: 'Рамка' },

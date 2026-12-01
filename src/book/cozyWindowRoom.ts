@@ -16,7 +16,7 @@ import {
   evaluateWindowFrostMask,
   evaluateWindowSnowHeight,
 } from './windowSnowMath';
-import type { TwilightOwlState } from './twilightOwlMath';
+import type { OwlInteractionKind, TwilightOwlState } from './twilightOwlMath';
 
 export type RoomLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -24,6 +24,7 @@ export interface CozyWindowRoomRig {
   root: THREE.Group;
   curtainHitMeshes: THREE.Mesh[];
   rightWindowHitProxy: THREE.Mesh;
+  owlHitProxy: THREE.Mesh;
   update: (dt: number, elapsedSec: number) => void;
   setMood: (mood: RoomLightingMood) => void;
   setPixelRatio: (pixelRatio: number) => void;
@@ -32,6 +33,9 @@ export interface CozyWindowRoomRig {
   isCurtainsClosed: () => boolean;
   isCurtainAnimating: () => boolean;
   getOwlState: () => TwilightOwlState;
+  setOwlHover: (hovered: boolean, pointerYaw?: number, pointerPitch?: number) => void;
+  triggerOwlInteraction: () => Exclude<OwlInteractionKind, 'none'> | null;
+  getOwlInteractionCount: () => number;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -1849,7 +1853,7 @@ export function createCozyWindowRoom(
   snowPoints.renderOrder = 3;
   root.add(snowPoints);
 
-  // 9a. Handcrafted right-wall winter window with perspective-processed courtyard view & exterior snow
+  // 9a. Handcrafted right-wall winter window with perspective-processed courtyard view, exterior snow & matching drapes
   const rightWindow = createRightSideWindow(
     {
       wallMat,
@@ -1859,6 +1863,9 @@ export function createCozyWindowRoom(
       revealMat,
       brassMat,
       darkGoldMat,
+      curtainMat,
+      tulleMat,
+      goldCordMat,
       exteriorLedgeMat,
       exteriorSnowMat,
       glassMat,
@@ -1876,6 +1883,7 @@ export function createCozyWindowRoom(
     onTextureReady,
   );
   root.add(rightWindow.group);
+  curtainHitMeshes.push(...rightWindow.curtainHitMeshes);
   disposables.push(...rightWindow.disposables);
 
   // 9b. Floating warm indoor dust motes & soft golden air-light particles illuminating room depth
@@ -1904,6 +1912,7 @@ export function createCozyWindowRoom(
     const leftM = leftDrape.updateDeform(val, sway);
     const rightM = rightDrape.updateDeform(val, -sway);
     syncRingsAndTiebacks(leftM, rightM, val);
+    rightWindow.setCurtainFactor(val, sway);
     // Drawing curtains closed softly dampens the cool exterior moonlight inside the room
     windowMoonFill.intensity = baseMoonFillIntensity * (1 - val * 0.78);
   };
@@ -2006,6 +2015,7 @@ export function createCozyWindowRoom(
     root,
     curtainHitMeshes,
     rightWindowHitProxy: rightWindow.hitProxy,
+    owlHitProxy: exteriorDiorama.owlHitProxy,
     update,
     setMood,
     setPixelRatio: ambientDust.setPixelRatio,
@@ -2014,6 +2024,9 @@ export function createCozyWindowRoom(
     isCurtainsClosed: () => curtainsClosed,
     isCurtainAnimating: () => !curtainSettled,
     getOwlState: exteriorDiorama.getOwlState,
+    setOwlHover: exteriorDiorama.setOwlHover,
+    triggerOwlInteraction: exteriorDiorama.triggerOwlInteraction,
+    getOwlInteractionCount: exteriorDiorama.getOwlInteractionCount,
     disposables,
   };
 }

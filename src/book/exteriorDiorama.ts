@@ -9,15 +9,23 @@ import {
 } from './windowHarmonyMath';
 import { EXTERIOR_LEDGE_LAYOUT, evaluateUnderWindowSnowBankY } from './windowSnowMath';
 import { createTwilightOwlRig } from './twilightOwl';
-import { STREETLAMP_LAYOUT, type TwilightOwlState } from './twilightOwlMath';
+import {
+  STREETLAMP_LAYOUT,
+  type OwlInteractionKind,
+  type TwilightOwlState,
+} from './twilightOwlMath';
 
 export type ExteriorLightingMood = HarmonizedExteriorMood;
 
 export interface ExteriorDioramaRig {
   group: THREE.Group;
+  owlHitProxy: THREE.Mesh;
   setMood: (mood: ExteriorLightingMood) => void;
   update: (elapsedSec: number, dt?: number) => void;
   getOwlState: () => TwilightOwlState;
+  setOwlHover: (hovered: boolean, pointerYaw?: number, pointerPitch?: number) => void;
+  triggerOwlInteraction: () => Exclude<OwlInteractionKind, 'none'> | null;
+  getOwlInteractionCount: () => number;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -552,17 +560,19 @@ function create3DCourtyardStreetlamp(
   const lanternZ = 0.1;
 
   const hood = new THREE.Mesh(
-    trackGeo(new THREE.ConeGeometry(0.18, 0.14, 12)),
+    trackGeo(new THREE.ConeGeometry(0.185, 0.14, 28)),
     poleMat,
   );
-  hood.position.set(lanternX, lanternY + 0.07, lanternZ);
+  hood.position.set(lanternX, lanternY + 0.068, lanternZ);
   group.add(hood);
 
+  // Smooth organically rounded snow pillow resting snugly over the cast-iron lantern hood
   const hoodSnow = new THREE.Mesh(
-    trackGeo(new THREE.ConeGeometry(0.16, 0.08, 12)),
+    trackGeo(new THREE.SphereGeometry(0.168, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.56)),
     snowMat,
   );
-  hoodSnow.position.set(lanternX, lanternY + 0.11, lanternZ);
+  hoodSnow.scale.set(1.0, 0.44, 1.0);
+  hoodSnow.position.set(lanternX, lanternY + 0.044, lanternZ);
   group.add(hoodSnow);
 
   const bulbMat = trackMat(
@@ -571,7 +581,7 @@ function create3DCourtyardStreetlamp(
       fog: false,
     }),
   );
-  const bulb = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.10, 12, 10)), bulbMat);
+  const bulb = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.10, 20, 14)), bulbMat);
   bulb.position.set(lanternX, lanternY - 0.02, lanternZ);
   group.add(bulb);
 
@@ -580,15 +590,15 @@ function create3DCourtyardStreetlamp(
       map: warmBloomTex,
       color: 0xffba5c,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.54,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       fog: false,
     }),
   );
   const halo = new THREE.Sprite(haloMat);
-  halo.position.set(lanternX, lanternY - 0.02, lanternZ + 0.08);
-  halo.scale.set(1.65, 1.65, 1);
+  halo.position.set(lanternX, lanternY - 0.08, lanternZ - 0.04);
+  halo.scale.set(1.12, 1.12, 1);
   group.add(halo);
 
   return { group, bulbMat, halo };
@@ -965,7 +975,7 @@ export function createExteriorCourtyardDiorama(
       depthMistMat.opacity = 0.30;
       warmWindowHaloMat.opacity = 0.42;
       magentaHaloMat.opacity = 0.58;
-      baseHaloOpacity = 0.72;
+      baseHaloOpacity = 0.42;
     }
     twilightOwl.setTwilightActive(mood === 'twilight');
   };
@@ -979,7 +989,7 @@ export function createExteriorCourtyardDiorama(
     // Gentle organic shimmer on the courtyard streetlamp halo & distant window blooms
     const lanternPulse = 1 + Math.sin(elapsedSec * 3.1) * 0.04;
     streetlamp.halo.material.opacity = baseHaloOpacity * lanternPulse;
-    const hs = 1.65 * (1 + Math.sin(elapsedSec * 2.4) * 0.03);
+    const hs = 1.05 * (1 + Math.sin(elapsedSec * 2.4) * 0.03);
     streetlamp.halo.scale.set(hs, hs, 1);
 
     if (windowBlooms.length > 0) {
@@ -993,9 +1003,13 @@ export function createExteriorCourtyardDiorama(
 
   return {
     group,
+    owlHitProxy: twilightOwl.hitProxy,
     setMood,
     update,
     getOwlState: twilightOwl.getState,
+    setOwlHover: twilightOwl.setHoverState,
+    triggerOwlInteraction: twilightOwl.triggerInteraction,
+    getOwlInteractionCount: twilightOwl.getInteractionCount,
     disposables,
   };
 }

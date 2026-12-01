@@ -1,6 +1,36 @@
+import {
+  computePageRustleSchedule,
+  generateMuffledPaperRustleSamples,
+  type PageRustleOptions,
+  type PageRustleVoiceProfile,
+} from './paperAudioMath';
+
+const PAPER_POOL_SIZE = 4;
+const COVER_POOL_SIZE = 2;
+
+/**
+ * Procedural Web Audio synthesizer for the 3D journal:
+ *  - Short, warm, muffled multi-stage paper-rustling page flips (zero external audio files)
+ *  - Pre-synthesized organic cellulose buffer pool with directional stereo pan & multi-page cascade
+ *  - Distinct deeper velvet-linen hardcover sound & soft fabric curtain swish
+ *  - Resilient suspended-AudioContext resume scheduling so even the very first click plays cleanly
+ */
 export class PaperAudioSynth {
   private ctx: AudioContext | null = null;
   private enabled = true;
+  private paperBuffers: AudioBuffer[] = [];
+  private coverBuffers: AudioBuffer[] = [];
+  private variationCounter = 0;
+  private pagePlayCount = 0;
+  private onPageTurnPlayed?: (count: number) => void;
+
+  public setOnPageTurnPlayed(cb?: (count: number) => void): void {
+    this.onPageTurnPlayed = cb;
+  }
+
+  public getPagePlayCount(): number {
+    return this.pagePlayCount;
+  }
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -30,6 +60,7 @@ export class PaperAudioSynth {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.warmBufferPools(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
@@ -37,69 +68,301 @@ export class PaperAudioSynth {
     return this.ctx;
   }
 
-  public playPageTurn(isCover: boolean = false): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-
-    const now = ctx.currentTime;
-    const duration = isCover ? 0.34 : 0.28;
-    const sampleCount = Math.floor(ctx.sampleRate * duration);
-    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-
-    // Filtered pink-ish paper friction noise burst
-    let b0 = 0;
-    let b1 = 0;
-    let b2 = 0;
-    for (let i = 0; i < sampleCount; i++) {
-      const white = Math.random() * 2 - 1;
-      b0 = 0.997 * b0 + white * 0.029;
-      b1 = 0.985 * b1 + white * 0.032;
-      b2 = 0.950 * b2 + white * 0.048;
-      const t = i / sampleCount;
-      // Soft attack, airy swoosh crest, gentle settle
-      const env = Math.sin(t * Math.PI) * Math.pow(1 - t, isCover ? 0.6 : 0.35);
-      data[i] = (b0 + b1 + b2 + white * 0.14) * env * (isCover ? 0.55 : 0.38);
+  private warmBufferPools(ctx: AudioContext): void {
+    this.paperBuffers = [];
+    for (let i = 0; i < PAPER_POOL_SIZE; i++) {
+      const samples = generateMuffledPaperRustleSamples(ctx.sampleRate, 0.25, false, i + 1);
+      const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
+      buffer.getChannelData(0).set(samples);
+      this.paperBuffers.push(buffer);
     }
 
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-
-    const bandpass = ctx.createBiquadFilter();
-    bandpass.type = 'bandpass';
-    bandpass.frequency.setValueAtTime(isCover ? 420 : 1250, now);
-    bandpass.frequency.exponentialRampToValueAtTime(isCover ? 260 : 720, now + duration);
-    bandpass.Q.value = isCover ? 1.1 : 1.6;
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(isCover ? 0.32 : 0.24, now + 0.045);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-
-    source.connect(bandpass);
-    bandpass.connect(gain);
-    gain.connect(ctx.destination);
-    source.start(now);
-    source.stop(now + duration + 0.02);
-
-    // For hardcover close/open, add a subtle low muted linen board thump
-    if (isCover) {
-      const osc = ctx.createOscillator();
-      const thumpGain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(115, now + 0.14);
-      osc.frequency.exponentialRampToValueAtTime(48, now + 0.29);
-      thumpGain.gain.setValueAtTime(0.0001, now + 0.13);
-      thumpGain.gain.linearRampToValueAtTime(0.14, now + 0.155);
-      thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.31);
-      osc.connect(thumpGain);
-      thumpGain.connect(ctx.destination);
-      osc.start(now + 0.13);
-      osc.stop(now + 0.32);
+    this.coverBuffers = [];
+    for (let i = 0; i < COVER_POOL_SIZE; i++) {
+      const samples = generateMuffledPaperRustleSamples(ctx.sampleRate, 0.33, true, i + 11);
+      const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
+      buffer.getChannelData(0).set(samples);
+      this.coverBuffers.push(buffer);
     }
   }
 
+  private scheduleVoice(
+    ctx: AudioContext,
+    baseTime: number,
+    isCover: boolean,
+    voice: PageRustleVoiceProfile,
+  ): void {
+    const pool = isCover ? this.coverBuffers : this.paperBuffers;
+    if (pool.length === 0) return;
+
+    const startTime = baseTime + voice.delaySec;
+    const endTime = startTime + voice.durationSec;
+
+    const source = ctx.createBufferSource();
+    source.buffer = pool[voice.bufferSlot % pool.length];
+    source.playbackRate.setValueAtTime(voice.playbackRate, startTime);
+
+    // Sweeping mid-band paper arc resonance
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.frequency.setValueAtTime(voice.bandpassStartHz, startTime);
+    bandpass.frequency.exponentialRampToValueAtTime(
+      Math.max(120, voice.bandpassEndHz),
+      endTime,
+    );
+    bandpass.Q.setValueAtTime(voice.bandpassQ, startTime);
+
+    // Warm muffling low-pass filter so the paper rustle stays cozy, intimate & never hissy
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.setValueAtTime(voice.lowpassCutoffHz, startTime);
+    lowpass.Q.setValueAtTime(0.65, startTime);
+
+    // Smooth click-free envelope
+    const gain = ctx.createGain();
+    const attackSec = Math.min(0.032, voice.durationSec * 0.16);
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(voice.peakGain, startTime + attackSec);
+    gain.gain.exponentialRampToValueAtTime(0.0001, endTime);
+
+    source.connect(bandpass);
+    bandpass.connect(lowpass);
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(voice.panStart, startTime);
+      panner.pan.linearRampToValueAtTime(voice.panEnd, endTime);
+      lowpass.connect(panner);
+      panner.connect(gain);
+    } else {
+      lowpass.connect(gain);
+    }
+
+    gain.connect(ctx.destination);
+    source.start(startTime);
+    source.stop(endTime + 0.025);
+
+    // Subtle cushioned low-mid settle pat when the turned page lands gently on the stack
+    if (voice.settleGain > 0.001) {
+      const settleStart = startTime + voice.durationSec * voice.settleAtRatio;
+      const settleDur = isCover ? 0.14 : 0.075;
+      const osc = ctx.createOscillator();
+      const settleLp = ctx.createBiquadFilter();
+      const settleGain = ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(voice.settleStartHz, settleStart);
+      osc.frequency.exponentialRampToValueAtTime(voice.settleEndHz, settleStart + settleDur);
+
+      settleLp.type = 'lowpass';
+      settleLp.frequency.setValueAtTime(isCover ? 260 : 340, settleStart);
+
+      settleGain.gain.setValueAtTime(0.0001, settleStart);
+      settleGain.gain.linearRampToValueAtTime(voice.settleGain, settleStart + 0.014);
+      settleGain.gain.exponentialRampToValueAtTime(0.0001, settleStart + settleDur);
+
+      osc.connect(settleLp);
+      settleLp.connect(settleGain);
+      settleGain.connect(ctx.destination);
+
+      osc.start(settleStart);
+      osc.stop(settleStart + settleDur + 0.015);
+    }
+  }
+
+  /**
+   * Plays a short, muffled, directional paper-rustling sound synchronized with a 3D page turn.
+   * Accepts either a legacy boolean (`isCover`) or structured `PageRustleOptions`.
+   */
+  public playPageTurn(optionsOrCover: boolean | PageRustleOptions = false): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const opts: PageRustleOptions =
+      typeof optionsOrCover === 'boolean' ? { isCover: optionsOrCover } : optionsOrCover;
+
+    const schedule = computePageRustleSchedule({
+      ...opts,
+      variationIndex: this.variationCounter++,
+    });
+
+    const triggerNow = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime;
+      for (let i = 0; i < schedule.voices.length; i++) {
+        this.scheduleVoice(activeCtx, now, schedule.isCover, schedule.voices[i]);
+      }
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => {
+          triggerNow(ctx);
+        })
+        .catch(() => {});
+    } else {
+      triggerNow(ctx);
+    }
+
+    this.pagePlayCount += 1;
+    this.onPageTurnPlayed?.(this.pagePlayCount);
+    return true;
+  }
+
+  /**
+   * Plays a soft, warm velvet drape swish when opening or closing the room curtains.
+   */
+  public playCurtainSwish(): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const triggerSwish = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx || this.coverBuffers.length === 0) return;
+      const now = activeCtx.currentTime;
+      const dur = 0.28;
+      const source = activeCtx.createBufferSource();
+      source.buffer = this.coverBuffers[this.variationCounter++ % this.coverBuffers.length];
+      source.playbackRate.setValueAtTime(0.86, now);
+
+      const lp = activeCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(780, now);
+      lp.frequency.exponentialRampToValueAtTime(420, now + dur);
+
+      const gain = activeCtx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.14, now + 0.055);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      source.connect(lp);
+      lp.connect(gain);
+      gain.connect(activeCtx.destination);
+      source.start(now);
+      source.stop(now + dur + 0.02);
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => triggerSwish(ctx))
+        .catch(() => {});
+    } else {
+      triggerSwish(ctx);
+    }
+    return true;
+  }
+
+  /**
+   * Plays a soft, muffled nocturnal owl vocalization / plumage rustle behind the window glass
+   * synchronized with interactive owl clicks (`hoot`, `wing-stretch`, `curious-tilt`).
+   */
+  public playOwlInteraction(kind: 'hoot' | 'wing-stretch' | 'curious-tilt'): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const triggerOwlAudio = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime;
+
+      const scheduleMuffledHootNote = (
+        offsetSec: number,
+        durSec: number,
+        startHz: number,
+        endHz: number,
+        peakGain: number,
+      ) => {
+        const t0 = now + offsetSec;
+        const t1 = t0 + durSec;
+
+        const osc = activeCtx.createOscillator();
+        const overtone = activeCtx.createOscillator();
+        const overtoneGain = activeCtx.createGain();
+        const lp = activeCtx.createBiquadFilter();
+        const env = activeCtx.createGain();
+
+        // Warm wooden-flute fundamental of *Bubo bubo* muffled through double window glass
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(startHz, t0);
+        osc.frequency.exponentialRampToValueAtTime(endHz, t1);
+
+        overtone.type = 'triangle';
+        overtone.frequency.setValueAtTime(startHz * 2, t0);
+        overtone.frequency.exponentialRampToValueAtTime(endHz * 2, t1);
+        overtoneGain.gain.setValueAtTime(0.08, t0);
+
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(580, t0);
+        lp.Q.setValueAtTime(0.9, t0);
+
+        env.gain.setValueAtTime(0.0001, t0);
+        env.gain.linearRampToValueAtTime(peakGain, t0 + Math.min(0.085, durSec * 0.28));
+        env.gain.exponentialRampToValueAtTime(0.0001, t1);
+
+        osc.connect(lp);
+        overtone.connect(overtoneGain);
+        overtoneGain.connect(lp);
+        lp.connect(env);
+        env.connect(activeCtx.destination);
+
+        osc.start(t0);
+        overtone.start(t0);
+        osc.stop(t1 + 0.03);
+        overtone.stop(t1 + 0.03);
+      };
+
+      if (kind === 'hoot') {
+        // Two-syllable deep muffled nocturnal hoot: "У-ух ... у-хууу"
+        scheduleMuffledHootNote(0.05, 0.42, 312, 282, 0.125);
+        scheduleMuffledHootNote(0.68, 0.72, 298, 248, 0.135);
+      } else if (kind === 'curious-tilt') {
+        // Soft inquisitive single upward inflection: "у-ху?"
+        scheduleMuffledHootNote(0.04, 0.28, 294, 342, 0.095);
+      } else if (kind === 'wing-stretch' && this.coverBuffers.length > 0) {
+        // Soft velvety silent-owl plumage rustle + faint low coo
+        for (const offset of [0.04, 0.34]) {
+          const t0 = now + offset;
+          const dur = 0.32;
+          const src = activeCtx.createBufferSource();
+          src.buffer = this.coverBuffers[this.variationCounter++ % this.coverBuffers.length];
+          src.playbackRate.setValueAtTime(0.74, t0);
+
+          const lp = activeCtx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(520, t0);
+
+          const gain = activeCtx.createGain();
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.linearRampToValueAtTime(0.11, t0 + 0.07);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+          src.connect(lp);
+          lp.connect(gain);
+          gain.connect(activeCtx.destination);
+          src.start(t0);
+          src.stop(t0 + dur + 0.02);
+        }
+        scheduleMuffledHootNote(0.12, 0.34, 286, 262, 0.075);
+      }
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => triggerOwlAudio(ctx))
+        .catch(() => {});
+    } else {
+      triggerOwlAudio(ctx);
+    }
+    return true;
+  }
+
   public dispose(): void {
+    this.paperBuffers = [];
+    this.coverBuffers = [];
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;

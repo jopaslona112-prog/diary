@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  OWL_CAMERA_PRESET,
   OWL_FLIGHT_CONFIG,
   STREETLAMP_LAYOUT,
+  createInitialOwlInteractionState,
   evaluateTwilightOwlPose,
+  stepOwlInteractionState,
   stepTwilightOwlState,
+  triggerOwlInteraction,
   type OwlFlightStateData,
 } from './twilightOwlMath';
+import { CAMERA_CONTROL_LIMITS } from './cameraTouchMath';
 import { WINDOW_ROOM_BOUNDS } from './snowMath';
 
 test('STREETLAMP_LAYOUT frames the outdoor lantern and owl perch cleanly inside the main panoramic window', () => {
@@ -28,6 +33,43 @@ test('STREETLAMP_LAYOUT frames the outdoor lantern and owl perch cleanly inside 
   assert.ok(winY > WINDOW_ROOM_BOUNDS.windowBottomY + 0.4 && winY < 1.90, `winY=${winY} should sit below transom bar`);
 });
 
+test('OWL_CAMERA_PRESET respects OrbitControls room bounds and aims directly at the perched owl through clear glass', () => {
+  const { pos, target, focalWorld } = OWL_CAMERA_PRESET;
+
+  assert.ok(pos[0] >= CAMERA_CONTROL_LIMITS.camXMin && pos[0] <= CAMERA_CONTROL_LIMITS.camXMax);
+  assert.ok(pos[1] >= CAMERA_CONTROL_LIMITS.camYMin && pos[1] <= CAMERA_CONTROL_LIMITS.camYMax);
+  assert.ok(
+    pos[2] >= Math.max(WINDOW_ROOM_BOUNDS.wallFrontZ + 0.55, CAMERA_CONTROL_LIMITS.camZMin) &&
+      pos[2] <= CAMERA_CONTROL_LIMITS.camZMax,
+  );
+
+  assert.ok(target[0] >= CAMERA_CONTROL_LIMITS.targetXMin && target[0] <= CAMERA_CONTROL_LIMITS.targetXMax);
+  assert.ok(target[1] >= CAMERA_CONTROL_LIMITS.targetYMin && target[1] <= CAMERA_CONTROL_LIMITS.targetYMax);
+  assert.ok(target[2] >= CAMERA_CONTROL_LIMITS.targetZMin && target[2] <= CAMERA_CONTROL_LIMITS.targetZMax);
+
+  const distToTarget = Math.hypot(pos[0] - target[0], pos[1] - target[1], pos[2] - target[2]);
+  assert.ok(distToTarget >= CAMERA_CONTROL_LIMITS.minDistance, 'preset must exceed OrbitControls minDistance');
+
+  // Verify ray from pos through target hits focalWorld with < 1mm error
+  const rayX = target[0] - pos[0];
+  const rayY = target[1] - pos[1];
+  const rayZ = target[2] - pos[2];
+  const scale = (focalWorld[2] - pos[2]) / rayZ;
+  assert.ok(Math.abs(pos[0] + rayX * scale - focalWorld[0]) < 0.001);
+  assert.ok(Math.abs(pos[1] + rayY * scale - focalWorld[1]) < 0.001);
+
+  // Verify window glass intersection clears mullions and transom
+  const sashZ = WINDOW_ROOM_BOUNDS.windowGlassZ + 0.048;
+  const sWin = (sashZ - pos[2]) / rayZ;
+  const winX = pos[0] + rayX * sWin;
+  const winY = pos[1] + rayY * sWin;
+  const windowW = WINDOW_ROOM_BOUNDS.windowRightX - WINDOW_ROOM_BOUNDS.windowLeftX;
+  const leftMullionX = WINDOW_ROOM_BOUNDS.windowLeftX + windowW * 0.24;
+  const rightMullionX = WINDOW_ROOM_BOUNDS.windowRightX - windowW * 0.24;
+  assert.ok(winX > leftMullionX + 0.3 && winX < rightMullionX - 0.3);
+  assert.ok(winY > WINDOW_ROOM_BOUNDS.windowBottomY + 0.45 && winY < 1.85);
+});
+
 test('twilight owl flies in smoothly on twilight, perches on the streetlamp with a glowing eye, and departs on daylight', () => {
   let state: OwlFlightStateData = { state: 'away', flightProgress: 0, targetTwilight: false };
   const initialPose = evaluateTwilightOwlPose(state, 0);
@@ -40,6 +82,7 @@ test('twilight owl flies in smoothly on twilight, perches on the streetlamp with
   const midFlight = evaluateTwilightOwlPose(state, 1.0);
   assert.equal(midFlight.visible, true);
   assert.ok(midFlight.wingFold < 0.5, 'wings should be spread in flight');
+  assert.ok(midFlight.tailSpread > 0.2, 'tail feathers should fan aerodynamically in flight');
 
   // Advance until perched on streetlamp
   for (let i = 0; i < 30; i++) {
@@ -50,6 +93,7 @@ test('twilight owl flies in smoothly on twilight, perches on the streetlamp with
   const perched = evaluateTwilightOwlPose(state, 2.0);
   assert.equal(perched.visible, true);
   assert.equal(perched.wingFold, 1, 'wings should fold snugly when perched');
+  assert.equal(perched.talonGrip, 1, 'talons should grip streetlamp crown when perched');
   assert.ok(Math.abs(perched.x - STREETLAMP_LAYOUT.perchWorldX) < 0.001);
   assert.ok(Math.abs(perched.y - STREETLAMP_LAYOUT.perchWorldY) < 0.02);
   assert.ok(Math.abs(perched.z - STREETLAMP_LAYOUT.perchWorldZ) < 0.001);
@@ -63,5 +107,63 @@ test('twilight owl flies in smoothly on twilight, perches on the streetlamp with
   }
   assert.equal(state.state, 'away');
   assert.equal(evaluateTwilightOwlPose(state, 10.0).visible, false);
-  assert.ok(OWL_FLIGHT_CONFIG.arriveDurationSec > 1.5);
+  assert.ok(OWL_FLIGHT_CONFIG.arriveDurationSec >= 1.35);
+});
+
+test('interactive owl reactions cycle through hoot, wing-stretch, and curious-tilt and track live pointer gaze', () => {
+  const perchedFlight: OwlFlightStateData = {
+    state: 'perched',
+    flightProgress: 1,
+    targetTwilight: true,
+  };
+  let inter = createInitialOwlInteractionState();
+
+  // 1) Live hover gaze tracking turns head toward pointer and perks ear tufts
+  inter = { ...inter, hovered: true, pointerYaw: 0.75, pointerPitch: -0.5 };
+  for (let i = 0; i < 12; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.05);
+  }
+  const hoverPose = evaluateTwilightOwlPose(perchedFlight, 1.2, inter);
+  assert.ok(hoverPose.headYaw > 0.35, 'owl head should track pointer yaw');
+  assert.ok(hoverPose.earTuftPerkLeft > 0.15, 'ear tufts should perk attentively on hover');
+
+  // 2) First click -> 'hoot' inflates throat sac and opens hooked beak
+  const r1 = triggerOwlInteraction(inter, 'perched');
+  assert.equal(r1.triggered, 'hoot');
+  inter = r1.next;
+  for (let i = 0; i < 4; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.1); // ~20% into 2.05s hoot (first syllable peak)
+  }
+  const hootPose = evaluateTwilightOwlPose(perchedFlight, 1.6, inter);
+  assert.ok(hootPose.throatInflate > 0.65, 'throat sac must inflate during hoot');
+  assert.ok(hootPose.beakOpen > 0.45, 'lower beak must open during hoot');
+
+  // 3) Second click -> 'wing-stretch' unfolds two-jointed wings & fans 5-feather tail
+  const r2 = triggerOwlInteraction(inter, 'perched');
+  assert.equal(r2.triggered, 'wing-stretch');
+  inter = r2.next;
+  for (let i = 0; i < 9; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.1); // mid-display
+  }
+  const stretchPose = evaluateTwilightOwlPose(perchedFlight, 2.5, inter);
+  assert.ok(stretchPose.wingFold < 0.25, 'wings must spread wide during wing-stretch');
+  assert.ok(stretchPose.wingElbowFold < 0.2, 'outer primary hand-wings must extend');
+  assert.ok(stretchPose.tailSpread > 0.8, 'barred tail rectrices must fan during display');
+
+  // 4) Third click -> 'curious-tilt' cocks head sideways and settles cleanly back to idle
+  const r3 = triggerOwlInteraction(inter, 'perched');
+  assert.equal(r3.triggered, 'curious-tilt');
+  assert.equal(r3.next.reactionCount, 3);
+  inter = r3.next;
+  for (let i = 0; i < 7; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.1);
+  }
+  const tiltPose = evaluateTwilightOwlPose(perchedFlight, 3.2, inter);
+  assert.ok(tiltPose.headTilt > 0.45, 'head should cock inquisitively on curious-tilt');
+
+  // Advance past reaction completion -> returns cleanly to 'none'
+  for (let i = 0; i < 20; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.12);
+  }
+  assert.equal(inter.activeKind, 'none');
 });

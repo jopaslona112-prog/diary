@@ -47,9 +47,14 @@ import { createWeatherOverlayRig, type WeatherOverlayRig } from './weatherOverla
 import type { WeatherOverlayMode } from './weatherOverlayMath';
 import { TroyBattleSpatialAudio } from './troySpatialAudio';
 import type { TroyAudioProximityState } from './troySpatialAudioMath';
-import type { TwilightOwlState } from './twilightOwlMath';
+import {
+  OWL_CAMERA_PRESET,
+  STREETLAMP_LAYOUT,
+  type OwlInteractionKind,
+  type TwilightOwlState,
+} from './twilightOwlMath';
 
-export type { TroyAudioProximityState, TwilightOwlState, WeatherOverlayMode };
+export type { OwlInteractionKind, TroyAudioProximityState, TwilightOwlState, WeatherOverlayMode };
 import {
   createContactShadowTexture,
   createFaceTexture,
@@ -69,15 +74,19 @@ export type CameraPresetId =
   | 'plush'
   | 'frame'
   | 'troy'
-  | 'window-right';
+  | 'window-right'
+  | 'owl';
 export type LightingMoodId = 'lamp' | 'daylight' | 'twilight';
 
 export interface BookSceneCallbacks {
   onSpreadChange: (spread: number, totalLeaves: number) => void;
   onCameraPresetChange?: (preset: CameraPresetId) => void;
+  onLightingMoodChange?: (mood: LightingMoodId) => void;
   onCurtainsChange?: (closed: boolean) => void;
   onTroyAudioStateChange?: (state: TroyAudioProximityState) => void;
   onTwilightOwlStateChange?: (state: TwilightOwlState) => void;
+  onOwlInteraction?: (count: number, kind: Exclude<OwlInteractionKind, 'none'>) => void;
+  onPageAudioPlay?: (count: number) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -138,7 +147,14 @@ const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; ta
     pos: [...RIGHT_WINDOW_BOUNDS.cameraPos],
     target: [...RIGHT_WINDOW_BOUNDS.cameraTarget],
   },
+  owl: {
+    pos: [...OWL_CAMERA_PRESET.pos],
+    target: [...OWL_CAMERA_PRESET.target],
+  },
 };
+
+const _owlNdcScratch = new THREE.Vector3();
+const _owlPresetCamScratch = new THREE.Vector3(...OWL_CAMERA_PRESET.pos);
 
 const LIGHTING_MOODS: Record<
   LightingMoodId,
@@ -260,6 +276,7 @@ export class BookScene {
   private currentSpread: number;
   private lastBookOpenFactor = -1;
   private activeCameraPreset: CameraPresetId = 'studio';
+  private activeLightingMood: LightingMoodId = 'lamp';
   private userHasOrbited = false;
   private cameraTransitionActive = false;
   private raycaster = new THREE.Raycaster();
@@ -271,6 +288,7 @@ export class BookScene {
   private hoveringTroy = false;
   private hoveringCurtain = false;
   private hoveringRightWindow = false;
+  private hoveringOwl = false;
   private activeTouchPts = new Map<number, TouchPoint2D>();
   private hadMultiTouch = false;
 
@@ -298,6 +316,9 @@ export class BookScene {
   ) {
     this.container = container;
     this.callbacks = callbacks;
+    this.audio.setOnPageTurnPlayed((count) => {
+      this.callbacks.onPageAudioPlay?.(count);
+    });
     this.isSoftwareGl = detectSoftwareGl();
     this.currentSpread = clampSpread(initialSpread, initialLeaves.length);
 
@@ -1009,11 +1030,15 @@ export class BookScene {
     const clamped = clampSpread(targetSpread, this.leaves.length);
     if (clamped === this.currentSpread) return;
 
+    const prevSpread = this.currentSpread;
+    const direction = clamped > prevSpread ? 1 : -1;
+    const pageCount = Math.abs(clamped - prevSpread);
+
     const movingCover =
       clamped === 0 ||
-      this.currentSpread === 0 ||
+      prevSpread === 0 ||
       clamped === this.leaves.length ||
-      this.currentSpread === this.leaves.length;
+      prevSpread === this.leaves.length;
 
     this.currentSpread = clamped;
     this.leaves.forEach((leaf, idx) => {
@@ -1022,7 +1047,11 @@ export class BookScene {
     });
 
     if (playAudio) {
-      this.audio.playPageTurn(movingCover);
+      this.audio.playPageTurn({
+        isCover: movingCover,
+        direction,
+        pageCount,
+      });
     }
 
     // Re-center single-page reading camera when opening/closing the book covers
@@ -1101,6 +1130,15 @@ export class BookScene {
 
   public setCameraPreset(preset: CameraPresetId): void {
     this.audio.unlock();
+    if (preset === 'owl') {
+      if (this.activeLightingMood !== 'twilight') {
+        this.setLightingMood('twilight');
+        this.callbacks.onLightingMoodChange?.('twilight');
+      }
+      if (this.windowRoomRig?.isCurtainsClosed()) {
+        this.setCurtainsClosed(false);
+      }
+    }
     const changed = this.activeCameraPreset !== preset;
     this.activeCameraPreset = preset;
     this.userHasOrbited = false;
@@ -1112,6 +1150,7 @@ export class BookScene {
   }
 
   public setLightingMood(moodId: LightingMoodId): void {
+    this.activeLightingMood = moodId;
     const mood = LIGHTING_MOODS[moodId];
     this.bgColor.setHex(mood.bg);
     this.fog.color.setHex(mood.bg);
@@ -1171,7 +1210,7 @@ export class BookScene {
     if (!this.windowRoomRig) return;
     if (this.windowRoomRig.isCurtainsClosed() === closed) return;
     this.windowRoomRig.setCurtainsClosed(closed);
-    this.audio.playPageTurn(false);
+    this.audio.playCurtainSwish();
     this.callbacks.onCurtainsChange?.(closed);
     this.requestRender();
   }
@@ -1179,7 +1218,7 @@ export class BookScene {
   public toggleCurtains(): boolean {
     if (!this.windowRoomRig) return false;
     const nextClosed = this.windowRoomRig.toggleCurtains();
-    this.audio.playPageTurn(false);
+    this.audio.playCurtainSwish();
     this.callbacks.onCurtainsChange?.(nextClosed);
     this.requestRender();
     return nextClosed;
@@ -1335,6 +1374,33 @@ export class BookScene {
         this.toggleCurtains();
         return;
       }
+      // Clicking the twilight Eagle-Owl on the outdoor streetlamp triggers expressive hoot/wing/tilt reactions
+      if (
+        this.windowRoomRig &&
+        !this.windowRoomRig.isCurtainsClosed() &&
+        (this.windowRoomRig.getOwlState() === 'perched' ||
+          this.windowRoomRig.getOwlState() === 'arriving') &&
+        this.raycaster.intersectObject(this.windowRoomRig.owlHitProxy, false).length > 0
+      ) {
+        const triggered = this.windowRoomRig.triggerOwlInteraction();
+        if (triggered) {
+          this.audio.playOwlInteraction(triggered);
+          this.callbacks.onOwlInteraction?.(
+            this.windowRoomRig.getOwlInteractionCount(),
+            triggered,
+          );
+        }
+        // If clicked from far away in the room, smoothly glide up to the window close-up
+        if (
+          this.activeCameraPreset !== 'owl' &&
+          this.camera.position.distanceTo(_owlPresetCamScratch) > 2.2
+        ) {
+          this.setCameraPreset('owl');
+        } else {
+          this.requestRender();
+        }
+        return;
+      }
       // Clicking the right winter window glides the camera to frame its courtyard view
       if (
         this.windowRoomRig &&
@@ -1466,11 +1532,54 @@ export class BookScene {
         this.raycaster.intersectObjects(this.windowRoomRig.curtainHitMeshes, false).length > 0,
     );
 
+    const owlInteractive = Boolean(
+      this.windowRoomRig &&
+        !this.windowRoomRig.isCurtainsClosed() &&
+        (this.windowRoomRig.getOwlState() === 'perched' ||
+          this.windowRoomRig.getOwlState() === 'arriving'),
+    );
+
+    const overOwl = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        hits.length === 0 &&
+        owlInteractive &&
+        this.windowRoomRig &&
+        this.raycaster.intersectObject(this.windowRoomRig.owlHitProxy, false).length > 0,
+    );
+
+    // Live pointer gaze tracking whenever the owl is perched and pointer moves near/over it
+    if (this.windowRoomRig) {
+      if (owlInteractive && this.windowRoomRig.getOwlState() === 'perched') {
+        _owlNdcScratch.set(
+          STREETLAMP_LAYOUT.perchWorldX,
+          STREETLAMP_LAYOUT.perchWorldY + 0.36,
+          STREETLAMP_LAYOUT.perchWorldZ,
+        );
+        _owlNdcScratch.project(this.camera);
+        const dxNdc = _mouse.x - _owlNdcScratch.x;
+        const dyNdc = _mouse.y - _owlNdcScratch.y;
+        const nearOwl = overOwl || Math.hypot(dxNdc, dyNdc) < 0.45;
+        if (nearOwl) {
+          const pYaw = Math.max(-1, Math.min(1, dxNdc / 0.36));
+          const pPitch = Math.max(-1, Math.min(1, dyNdc / 0.32));
+          this.windowRoomRig.setOwlHover(true, pYaw, pPitch);
+        } else {
+          this.windowRoomRig.setOwlHover(false, 0, 0);
+        }
+      } else {
+        this.windowRoomRig.setOwlHover(false, 0, 0);
+      }
+    }
+
     const overRightWindow = Boolean(
       !overPlush &&
         !overFrame &&
         !overTroy &&
         !overCurtain &&
+        !overOwl &&
         hits.length === 0 &&
         this.windowRoomRig &&
         this.raycaster.intersectObject(this.windowRoomRig.rightWindowHitProxy, false).length > 0,
@@ -1482,6 +1591,7 @@ export class BookScene {
       overFrame !== this.hoveringFrame ||
       overTroy !== this.hoveringTroy ||
       overCurtain !== this.hoveringCurtain ||
+      overOwl !== this.hoveringOwl ||
       overRightWindow !== this.hoveringRightWindow
     ) {
       this.hoveredLeafIndex = nextHovered;
@@ -1489,9 +1599,16 @@ export class BookScene {
       this.hoveringFrame = overFrame;
       this.hoveringTroy = overTroy;
       this.hoveringCurtain = overCurtain;
+      this.hoveringOwl = overOwl;
       this.hoveringRightWindow = overRightWindow;
       this.renderer.domElement.style.cursor =
-        nextHovered >= 0 || overPlush || overFrame || overTroy || overCurtain || overRightWindow
+        nextHovered >= 0 ||
+        overPlush ||
+        overFrame ||
+        overTroy ||
+        overCurtain ||
+        overOwl ||
+        overRightWindow
           ? 'pointer'
           : 'grab';
 

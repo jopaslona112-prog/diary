@@ -19,6 +19,8 @@ import {
   evaluateUnderWindowSnowBankY,
   evaluateWindowSnowHeight,
 } from './windowSnowMath';
+import { RIGHT_CURTAIN_LAYOUT } from './curtainMath';
+import { createWindowCurtainAssembly } from './windowCurtains';
 
 export interface RightWindowSharedMaterials {
   wallMat: THREE.MeshStandardMaterial;
@@ -28,6 +30,9 @@ export interface RightWindowSharedMaterials {
   revealMat: THREE.MeshStandardMaterial;
   brassMat: THREE.MeshStandardMaterial;
   darkGoldMat: THREE.MeshStandardMaterial;
+  curtainMat: THREE.MeshStandardMaterial;
+  tulleMat: THREE.MeshStandardMaterial;
+  goldCordMat: THREE.MeshStandardMaterial;
   exteriorLedgeMat: THREE.MeshStandardMaterial;
   exteriorSnowMat: THREE.MeshStandardMaterial;
   glassMat: THREE.MeshStandardMaterial;
@@ -45,6 +50,8 @@ export interface RightWindowSharedMaterials {
 export interface RightWindowRig {
   group: THREE.Group;
   hitProxy: THREE.Mesh;
+  curtainHitMeshes: THREE.Mesh[];
+  setCurtainFactor: (closeFactor: number, swayOffset: number) => void;
   update: (dt: number, elapsedSec: number) => void;
   setMood: (mood: RightWindowMood) => void;
   disposables: Array<{ dispose: () => void }>;
@@ -762,6 +769,29 @@ export function createRightSideWindow(
   hitProxy.userData.isRightWindow = true;
   winFrame.add(hitProxy);
 
+  // 3b. Matching ornate brass rod, finials, sliding rings, sheer tulle, plum-velvet drapes & gold tiebacks
+  const rightCurtains = createWindowCurtainAssembly({
+    windowLeftX: localLeftX,
+    windowRightX: localRightX,
+    windowTopY: topY,
+    wallFrontZ: localWallFrontZ,
+    rodZ: RIGHT_CURTAIN_LAYOUT.localRodZ,
+    drapeZ: RIGHT_CURTAIN_LAYOUT.localDrapeZ,
+    tulleZ: RIGHT_CURTAIN_LAYOUT.localTulleZ,
+    layout: RIGHT_CURTAIN_LAYOUT,
+    leftTulleWidth: 0.72,
+    rightTulleWidth: 0.72,
+    materials: {
+      curtainMat: materials.curtainMat,
+      tulleMat: materials.tulleMat,
+      brassMat: materials.brassMat,
+      goldCordMat: materials.goldCordMat,
+      darkGoldMat: materials.darkGoldMat,
+    },
+  });
+  winFrame.add(rightCurtains.group);
+  disposables.push(...rightCurtains.disposables);
+
   // 4. Sculpted 3D under-window exterior snowbank sloping smoothly out toward the snowy street in the photo
   const bankDepth = Math.abs(snowBankFarX - snowBankNearX);
   const bankWidth = windowW + 9.2;
@@ -903,6 +933,15 @@ export function createRightSideWindow(
   rightWindowFill.position.set(wallInnerX - 0.55, 1.95, centerZ);
   group.add(rightWindowFill);
 
+  let baseRightFillIntensity = 1.08;
+  let currentCloseFactor = 0;
+
+  const setCurtainFactor = (closeFactor: number, swayOffset: number) => {
+    currentCloseFactor = closeFactor;
+    rightCurtains.applyCloseFactor(closeFactor, swayOffset);
+    rightWindowFill.intensity = baseRightFillIntensity * (1 - closeFactor * 0.78);
+  };
+
   const setMood = (mood: RightWindowMood) => {
     const pal = SHARED_EXTERIOR_PALETTE[mood];
     vistaProcessor.applyMood(mood);
@@ -911,17 +950,18 @@ export function createRightSideWindow(
     rightMistMat.opacity = pal.mistOpacity;
     if (mood === 'daylight') {
       rightWindowFill.color.setHex(0xdceafa);
-      rightWindowFill.intensity = 1.55;
+      baseRightFillIntensity = 1.55;
       rightSnowMat.opacity = 0.92;
     } else if (mood === 'twilight') {
       rightWindowFill.color.setHex(0x8884d8);
-      rightWindowFill.intensity = 1.15;
+      baseRightFillIntensity = 1.15;
       rightSnowMat.opacity = 0.88;
     } else {
       rightWindowFill.color.setHex(0x8cb5ec);
-      rightWindowFill.intensity = 1.08;
+      baseRightFillIntensity = 1.08;
       rightSnowMat.opacity = 0.92;
     }
+    rightWindowFill.intensity = baseRightFillIntensity * (1 - currentCloseFactor * 0.78);
   };
 
   const update = (dt: number, elapsedSec: number) => {
@@ -942,6 +982,8 @@ export function createRightSideWindow(
   return {
     group,
     hitProxy,
+    curtainHitMeshes: rightCurtains.hitMeshes,
+    setCurtainFactor,
     update,
     setMood,
     disposables,

@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computePageRustleSchedule,
+  generateMuffledPaperRustleSamples,
+  PAPER_RUSTLE_LIMITS,
+} from './paperAudioMath';
+
+test('computePageRustleSchedule produces short, warm muffled paper profiles with directional stereo sweep', () => {
+  const fwd = computePageRustleSchedule({ isCover: false, direction: 1, pageCount: 1, variationIndex: 0 });
+  const back = computePageRustleSchedule({ isCover: false, direction: -1, pageCount: 1, variationIndex: 1 });
+  const cover = computePageRustleSchedule({ isCover: true, direction: 1, pageCount: 1, variationIndex: 2 });
+
+  assert.equal(fwd.voices.length, 1);
+  assert.equal(back.voices.length, 1);
+  assert.equal(cover.voices.length, 1);
+
+  const vFwd = fwd.voices[0];
+  const vBack = back.voices[0];
+  const vCover = cover.voices[0];
+
+  // Short & genuinely muffled bounds
+  assert.ok(
+    vFwd.durationSec >= PAPER_RUSTLE_LIMITS.minPaperDurationSec &&
+      vFwd.durationSec <= PAPER_RUSTLE_LIMITS.maxPaperDurationSec,
+    `Expected short paper rustle duration, got ${vFwd.durationSec}`,
+  );
+  assert.ok(
+    vFwd.lowpassCutoffHz <= PAPER_RUSTLE_LIMITS.maxPaperLowpassHz,
+    `Expected muffled lowpass cutoff <= ${PAPER_RUSTLE_LIMITS.maxPaperLowpassHz}, got ${vFwd.lowpassCutoffHz}`,
+  );
+  assert.ok(
+    vCover.lowpassCutoffHz <= PAPER_RUSTLE_LIMITS.maxCoverLowpassHz &&
+      vCover.bandpassStartHz < vFwd.bandpassStartHz,
+    'Hardcover turn must sound deeper and more muted than an inner paper leaf',
+  );
+
+  // Directional stereo pan: forward turns sweep right (+)->left (-), backward left (-)->right (+)
+  assert.ok(vFwd.panStart > 0 && vFwd.panEnd < 0, 'Forward page flip should pan right-to-left');
+  assert.ok(vBack.panStart < 0 && vBack.panEnd > 0, 'Backward page flip should pan left-to-right');
+});
+
+test('multi-page jumps schedule a bounded staggered cascade with progressively softer trailing leaves', () => {
+  const multi = computePageRustleSchedule({ isCover: false, direction: 1, pageCount: 5, variationIndex: 3 });
+  assert.equal(multi.voices.length, PAPER_RUSTLE_LIMITS.maxCascadeVoices);
+
+  for (let i = 1; i < multi.voices.length; i++) {
+    assert.ok(
+      multi.voices[i].delaySec > multi.voices[i - 1].delaySec,
+      'Cascade voices must stagger monotonically in time',
+    );
+    assert.ok(
+      multi.voices[i].peakGain < multi.voices[i - 1].peakGain,
+      'Trailing cascade leaves should taper gently in volume',
+    );
+  }
+});
+
+test('generateMuffledPaperRustleSamples outputs click-free, zero-DC, bounded organic PCM waveforms', () => {
+  const sampleRate = 44100;
+  const paperA = generateMuffledPaperRustleSamples(sampleRate, 0.22, false, 1);
+  const paperB = generateMuffledPaperRustleSamples(sampleRate, 0.22, false, 2);
+  const cover = generateMuffledPaperRustleSamples(sampleRate, 0.30, true, 1);
+
+  assert.equal(paperA.length, Math.floor(sampleRate * 0.22));
+  assert.equal(cover.length, Math.floor(sampleRate * 0.30));
+
+  let maxAbs = 0;
+  let sum = 0;
+  let diffEnergy = 0;
+  for (let i = 0; i < paperA.length; i++) {
+    const s = paperA[i];
+    assert.ok(Number.isFinite(s), 'Sample must be finite');
+    const a = Math.abs(s);
+    if (a > maxAbs) maxAbs = a;
+    sum += s;
+    diffEnergy += Math.abs(s - paperB[i]);
+  }
+
+  assert.ok(maxAbs > 0.2 && maxAbs <= 0.7, `Expected restrained paper amplitude, got ${maxAbs}`);
+  assert.ok(Math.abs(sum / paperA.length) < 0.002, 'Waveform must have near-zero DC offset');
+  assert.ok(Math.abs(paperA[0]) < 0.01 && Math.abs(paperA[paperA.length - 1]) < 0.01, 'Edges must be click-free');
+  assert.ok(diffEnergy / paperA.length > 0.01, 'Different seeds must yield distinct organic rustle textures');
+});

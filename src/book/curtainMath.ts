@@ -17,6 +17,15 @@ export interface CurtainSpringResult {
   settled: boolean;
 }
 
+export interface CurtainLayoutSpec {
+  readonly leftOuterMargin: number;
+  readonly rightOuterMargin: number;
+  readonly openLeftWidth: number;
+  readonly openRightWidth: number;
+  readonly centerOverlap: number;
+  readonly ringCount: number;
+}
+
 /**
  * Curtain layout constants kept in clear Z-space in front of the protruding wooden
  * windowsill (front lip at z = -1.86) and well behind desk props (frame/plush z >= -0.96).
@@ -30,6 +39,24 @@ export const CURTAIN_LAYOUT = {
   rightOuterMargin: 0.56,
   openLeftWidth: 0.62,
   openRightWidth: 0.78,
+  centerOverlap: 0.07,
+  ringCount: 8,
+} as const;
+
+/**
+ * Symmetrical curtain layout constants for the second (right-wall) winter window in
+ * local winFrame space (localWallFrontZ = 0, local +Z = into the room, sill bullnose at +0.263).
+ * Margins keep the back-side rod & finial cleanly clear of the back room wall corner.
+ */
+export const RIGHT_CURTAIN_LAYOUT = {
+  localTulleZ: 0.29,
+  localDrapeZ: 0.38,
+  localRodZ: 0.38,
+  localSillBullnoseZ: 0.263,
+  leftOuterMargin: 0.42,
+  rightOuterMargin: 0.42,
+  openLeftWidth: 0.68,
+  openRightWidth: 0.68,
   centerOverlap: 0.07,
   ringCount: 8,
 } as const;
@@ -90,24 +117,25 @@ export function computeCurtainPanelMetrics(
   closeFactor: number,
   windowLeftX: number,
   windowRightX: number,
+  layout: CurtainLayoutSpec = CURTAIN_LAYOUT,
 ): CurtainPanelMetrics {
   const t = Math.max(0, Math.min(1, closeFactor));
   const windowCenterX = (windowLeftX + windowRightX) * 0.5;
 
   const outerEdgeX =
     side === -1
-      ? windowLeftX - CURTAIN_LAYOUT.leftOuterMargin
-      : windowRightX + CURTAIN_LAYOUT.rightOuterMargin;
+      ? windowLeftX - layout.leftOuterMargin
+      : windowRightX + layout.rightOuterMargin;
 
   const openInnerEdgeX =
     side === -1
-      ? outerEdgeX + CURTAIN_LAYOUT.openLeftWidth
-      : outerEdgeX - CURTAIN_LAYOUT.openRightWidth;
+      ? outerEdgeX + layout.openLeftWidth
+      : outerEdgeX - layout.openRightWidth;
 
   const closedInnerEdgeX =
     side === -1
-      ? windowCenterX + CURTAIN_LAYOUT.centerOverlap
-      : windowCenterX - CURTAIN_LAYOUT.centerOverlap;
+      ? windowCenterX + layout.centerOverlap
+      : windowCenterX - layout.centerOverlap;
 
   const innerEdgeX = openInnerEdgeX + (closedInnerEdgeX - openInnerEdgeX) * t;
   const width = Math.abs(innerEdgeX - outerEdgeX);
@@ -119,7 +147,7 @@ export function computeCurtainPanelMetrics(
   const tiebackPinch = Math.pow(1 - t, 1.35);
 
   const ringXs: number[] = [];
-  const count = CURTAIN_LAYOUT.ringCount;
+  const count = layout.ringCount;
   const inset = 0.04;
   const startX = outerEdgeX + (side === -1 ? inset : -inset);
   const endX = innerEdgeX - (side === -1 ? inset : -inset);
