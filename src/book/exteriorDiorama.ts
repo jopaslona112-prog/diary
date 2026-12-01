@@ -17,6 +17,7 @@ import {
 } from './twilightOwlMath';
 import { createTwilightMoonRig } from './twilightMoon';
 import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
+import { createTwilightStarsRig } from './twilightStars';
 
 export type ExteriorLightingMood = HarmonizedExteriorMood;
 
@@ -27,6 +28,7 @@ export interface ExteriorDioramaRig {
   setMood: (mood: ExteriorLightingMood) => void;
   setBloodMoon: (active: boolean) => void;
   setMoonHovered: (hovered: boolean) => void;
+  setPixelRatio: (pixelRatio: number) => void;
   update: (elapsedSec: number, dt?: number, idleDt?: number) => void;
   getOwlState: () => TwilightOwlState;
   setOwlHover: (
@@ -130,15 +132,13 @@ function paintSkyDomeCanvas(
   }
   ctx.restore();
 
-  // Faint winter stars high near the zenith (visible when tilting camera upward)
-  if (mood !== 'daylight') {
+  // Faint winter stars high near the zenith in lamp mode (twilight uses the custom GLSL twinkling starfield)
+  if (mood === 'lamp') {
     for (let i = 0; i < 95; i++) {
       const sx = (i * 211 + 31) % w;
       const sy = (i * 71 + 17) % Math.floor(h * 0.42);
       const r = 0.7 + (i % 3) * 0.45;
-      ctx.fillStyle = isBlood
-        ? `rgba(255, 178, 178, ${0.26 + (i % 4) * 0.14})`
-        : `rgba(232, 242, 255, ${0.22 + (i % 4) * 0.14})`;
+      ctx.fillStyle = `rgba(232, 242, 255, ${0.22 + (i % 4) * 0.14})`;
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -645,6 +645,7 @@ function create3DCourtyardStreetlamp(
 export function createExteriorCourtyardDiorama(
   anisotropy: number,
   onReady?: () => void,
+  pixelRatio: number = 1,
 ): ExteriorDioramaRig {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -887,6 +888,11 @@ export function createExteriorCourtyardDiorama(
   group.add(twilightMoon.group);
   disposables.push(...twilightMoon.disposables);
 
+  // Custom GLSL shader twinkling stars shimmering across the twilight sky (both windows + upper dome)
+  const twilightStars = createTwilightStarsRig(pixelRatio);
+  group.add(twilightStars.points);
+  disposables.push(...twilightStars.disposables);
+
   // 4b. Continuous lush sculpted 3D under-window snowbank terrace cascading smoothly from directly
   // beneath our exterior window ledge out into the snowy courtyard (completely screens any awkward
   // lower ground/road edge or dark gap when looking downward through the window from inside)
@@ -1053,6 +1059,8 @@ export function createExteriorCourtyardDiorama(
     twilightOwl.setTwilightActive(mood === 'twilight');
     twilightMoon.setTwilightActive(mood === 'twilight');
     twilightMoon.setBloodMoon(isBlood);
+    twilightStars.setTwilightActive(mood === 'twilight');
+    twilightStars.setBloodMoon(isBlood);
   };
 
   const setMood = (mood: ExteriorLightingMood) => {
@@ -1090,6 +1098,8 @@ export function createExteriorCourtyardDiorama(
     twilightOwl.update(dt, elapsedSec, idleDt);
     // Advance twilight Moon silver/crimson glow, pulse & hover emphasis
     twilightMoon.update(dt, elapsedSec);
+    // Advance custom-shader twinkling twilight starfield pulsation & fade
+    twilightStars.update(dt, elapsedSec);
   };
 
   return {
@@ -1099,6 +1109,7 @@ export function createExteriorCourtyardDiorama(
     setMood,
     setBloodMoon,
     setMoonHovered: twilightMoon.setHovered,
+    setPixelRatio: twilightStars.setPixelRatio,
     update,
     getOwlState: twilightOwl.getState,
     setOwlHover: twilightOwl.setHoverState,

@@ -1839,7 +1839,7 @@ export function createCozyWindowRoom(
 
   // 8. Complete 360-enclosed 3D winter courtyard diorama (sky dome, 3D undulating snowy ground,
   //    3D snow-laden spruce trees, 3D courtyard streetlamp, snowbanks, icicles & 3D-relief apartment vista)
-  const exteriorDiorama = createExteriorCourtyardDiorama(anisotropy, onTextureReady);
+  const exteriorDiorama = createExteriorCourtyardDiorama(anisotropy, onTextureReady, pixelRatio);
   root.add(exteriorDiorama.group);
   disposables.push(...exteriorDiorama.disposables);
 
@@ -2097,7 +2097,10 @@ export function createCozyWindowRoom(
     setMood,
     setBloodMoon,
     setMoonHovered: exteriorDiorama.setMoonHovered,
-    setPixelRatio: ambientDust.setPixelRatio,
+    setPixelRatio: (dpr: number) => {
+      ambientDust.setPixelRatio(dpr);
+      exteriorDiorama.setPixelRatio(dpr);
+    },
     setCurtainsClosed,
     toggleCurtains,
     isCurtainsClosed: () => curtainsClosed,

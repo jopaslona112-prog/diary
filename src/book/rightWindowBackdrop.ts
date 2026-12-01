@@ -22,6 +22,12 @@ import {
 import { RIGHT_CURTAIN_LAYOUT } from './curtainMath';
 import { createWindowCurtainAssembly } from './windowCurtains';
 import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
+import {
+  evaluateRightShadeGeometry,
+  resolveRightWindowBloodShadeTarget,
+  RIGHT_WINDOW_SHADE_LAYOUT,
+  stepRightShadeSpring,
+} from './rightWindowShadeMath';
 
 export interface RightWindowSharedMaterials {
   wallMat: THREE.MeshStandardMaterial;
@@ -62,6 +68,108 @@ export interface RightWindowRig {
 const RIGHT_VISTA_ASSET_URL = resolvePublicAssetUrl(
   'assets/aistudio/IMG_20261130_161942_142_5114ee0d.jpg',
 );
+const BLOOD_MOON_RIGHT_SHADE_URL = resolvePublicAssetUrl(
+  'assets/aistudio/image_3596386d.png',
+);
+
+/**
+ * Loads the user's Blood Moon artwork onto a high-resolution woven blackout roller-shade
+ * CanvasTexture with subtle top/bottom dark crimson hem margins so both top and bottom
+ * captions stay 100% legible across the entire right window opening with zero distortion.
+ */
+function createBloodMoonRightShadeTexture(
+  anisotropy: number,
+  onReady?: () => void,
+): THREE.CanvasTexture {
+  const w = 1536;
+  const h = 1152;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const paintBackdrop = () => {
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+    bgGrad.addColorStop(0.0, '#140204');
+    bgGrad.addColorStop(0.5, '#1d0306');
+    bgGrad.addColorStop(1.0, '#090102');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+  };
+  paintBackdrop();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = anisotropy;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    paintBackdrop();
+
+    const topPad = Math.round(h * RIGHT_WINDOW_SHADE_LAYOUT.topSafePaddingRatio);
+    const bottomPad = Math.round(h * RIGHT_WINDOW_SHADE_LAYOUT.bottomSafePaddingRatio);
+    const availW = w;
+    const availH = Math.max(1, h - topPad - bottomPad);
+    const imgW = img.naturalWidth || w;
+    const imgH = img.naturalHeight || h;
+    const imgAspect = imgW / imgH;
+    const availAspect = availW / availH;
+
+    let drawW = availW;
+    let drawH = availH;
+    if (imgAspect > availAspect) {
+      drawW = availW;
+      drawH = availW / imgAspect;
+    } else {
+      drawH = availH;
+      drawW = availH * imgAspect;
+    }
+    const drawX = Math.round((availW - drawW) * 0.5);
+    const drawY = Math.round(topPad + (availH - drawH) * 0.5);
+
+    // Subtle edge-extended crimson backdrop fill behind lateral flanks if aspect differs slightly
+    if (drawX > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.drawImage(img, 0, 0, Math.max(4, imgW * 0.04), imgH, 0, drawY, drawX + 4, drawH);
+      ctx.drawImage(
+        img,
+        imgW - Math.max(4, imgW * 0.04),
+        0,
+        Math.max(4, imgW * 0.04),
+        imgH,
+        drawX + drawW - 4,
+        drawY,
+        w - (drawX + drawW) + 4,
+        drawH,
+      );
+      ctx.restore();
+    }
+
+    ctx.drawImage(img, drawX, drawY, drawW, drawH);
+
+    // Soft top-roller shadow & subtle matte woven-shade texture so it reads physically in 3D
+    const topShadow = ctx.createLinearGradient(0, 0, 0, h * 0.06);
+    topShadow.addColorStop(0.0, 'rgba(6, 0, 1, 0.34)');
+    topShadow.addColorStop(1.0, 'rgba(6, 0, 1, 0)');
+    ctx.fillStyle = topShadow;
+    ctx.fillRect(0, 0, w, h * 0.06);
+
+    ctx.fillStyle = 'rgba(255, 220, 220, 0.022)';
+    for (let y = 0; y < h; y += 6) {
+      ctx.fillRect(0, y, w, 1);
+    }
+
+    texture.needsUpdate = true;
+    onReady?.();
+  };
+  img.src = BLOOD_MOON_RIGHT_SHADE_URL;
+
+  return texture;
+}
 
 const CANVAS_W = 1280;
 const CANVAS_H = 864;
@@ -794,6 +902,124 @@ export function createRightSideWindow(
   winFrame.add(rightCurtains.group);
   disposables.push(...rightCurtains.disposables);
 
+  // 3c. Blood Moon full-window roller shade ("шторка") tucked cleanly inside the top reveal:
+  //     unrolls smoothly from top to sill across 100% of the right window opening when red mode activates.
+  const bloodShadeTex = trackTex(createBloodMoonRightShadeTexture(anisotropy, onTextureReady));
+  const bloodShadeMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf4e8e8,
+      map: bloodShadeTex,
+      emissive: 0xffffff,
+      emissiveMap: bloodShadeTex,
+      emissiveIntensity: 0.64,
+      roughness: 0.78,
+      metalness: 0.02,
+      side: THREE.FrontSide,
+    }),
+  );
+
+  const shadeW = RIGHT_WINDOW_SHADE_LAYOUT.width;
+  const shadeZ = RIGHT_WINDOW_SHADE_LAYOUT.localZ;
+  const shadeTopY = RIGHT_WINDOW_SHADE_LAYOUT.topY;
+
+  // Top roller cassette tube & brass end brackets tucked flush under the top soffit reveal
+  const shadeRollerMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b1218,
+      roughness: 0.72,
+      metalness: 0.06,
+    }),
+  );
+  const shadeRollerTube = new THREE.Mesh(
+    trackGeo(
+      new THREE.CylinderGeometry(
+        RIGHT_WINDOW_SHADE_LAYOUT.rollerRadius,
+        RIGHT_WINDOW_SHADE_LAYOUT.rollerRadius,
+        shadeW + 0.02,
+        18,
+      ),
+    ),
+    shadeRollerMat,
+  );
+  shadeRollerTube.rotation.z = Math.PI / 2;
+  shadeRollerTube.position.set(0, shadeTopY + 0.012, shadeZ - 0.008);
+  winFrame.add(shadeRollerTube);
+
+  const rollerCapGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.024, 14));
+  for (const side of [-1, 1] as const) {
+    const cap = new THREE.Mesh(rollerCapGeo, materials.brassMat);
+    cap.rotation.z = Math.PI / 2;
+    cap.position.set(side * (shadeW * 0.5 + 0.012), shadeTopY + 0.012, shadeZ - 0.008);
+    winFrame.add(cap);
+  }
+
+  // Hanging woven roller-shade fabric with subtle physical bow & dynamic non-stretching unroll UVs
+  const shadeSegX = 16;
+  const shadeSegY = 12;
+  const shadeGeo = trackGeo(new THREE.PlaneGeometry(shadeW, 1, shadeSegX, shadeSegY));
+  const shadePos = shadeGeo.attributes.position as THREE.BufferAttribute;
+  const shadeUv = shadeGeo.attributes.uv as THREE.BufferAttribute;
+  const shadeBaseV = new Float32Array(shadePos.count);
+  for (let i = 0; i < shadePos.count; i++) {
+    const u = shadeUv.getX(i);
+    const v = shadeUv.getY(i); // 0 bottom .. 1 top
+    shadeBaseV[i] = v;
+    // Ultra-gentle woven curtain tension bow (zero text distortion, subtle 3D light catch)
+    const bow = Math.sin(u * Math.PI) * Math.sin(v * Math.PI) * 0.012;
+    shadePos.setZ(i, bow);
+  }
+  shadePos.needsUpdate = true;
+  shadeGeo.computeVertexNormals();
+
+  const bloodShadeMesh = new THREE.Mesh(shadeGeo, bloodShadeMat);
+  bloodShadeMesh.name = 'RightWindowBloodMoonShade';
+  bloodShadeMesh.position.set(0, shadeTopY, shadeZ);
+  bloodShadeMesh.visible = false;
+  bloodShadeMesh.renderOrder = 3;
+  winFrame.add(bloodShadeMesh);
+
+  // Weighted antique-brass bottom hem bar + delicate right-edge pull cord & brass tassel finial
+  const shadeHemGroup = new THREE.Group();
+  shadeHemGroup.visible = false;
+  const shadeHemBar = new THREE.Mesh(
+    trackGeo(
+      new THREE.CylinderGeometry(
+        RIGHT_WINDOW_SHADE_LAYOUT.hemBarRadius,
+        RIGHT_WINDOW_SHADE_LAYOUT.hemBarRadius,
+        shadeW + 0.02,
+        14,
+      ),
+    ),
+    materials.brassMat,
+  );
+  shadeHemBar.rotation.z = Math.PI / 2;
+  shadeHemGroup.add(shadeHemBar);
+
+  const hemEndGeo = trackGeo(new THREE.SphereGeometry(0.024, 10, 8));
+  for (const side of [-1, 1] as const) {
+    const endOrb = new THREE.Mesh(hemEndGeo, materials.darkGoldMat);
+    endOrb.position.set(side * (shadeW * 0.5 + 0.014), 0, 0);
+    shadeHemGroup.add(endOrb);
+  }
+
+  const cordLen = 0.24;
+  const pullCord = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0045, 0.0045, cordLen, 6)),
+    materials.goldCordMat,
+  );
+  pullCord.position.set(shadeW * 0.5 - 0.14, -cordLen * 0.5 - 0.01, 0.006);
+  shadeHemGroup.add(pullCord);
+
+  const pullFinial = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.018, 0.068, 10)),
+    materials.brassMat,
+  );
+  pullFinial.position.set(shadeW * 0.5 - 0.14, -cordLen - 0.036, 0.006);
+  shadeHemGroup.add(pullFinial);
+
+  shadeHemGroup.position.set(0, shadeTopY, shadeZ + 0.008);
+  winFrame.add(shadeHemGroup);
+
   // 4. Sculpted 3D under-window exterior snowbank sloping smoothly out toward the snowy street in the photo
   const bankDepth = Math.abs(snowBankFarX - snowBankNearX);
   const bankWidth = windowW + 9.2;
@@ -937,19 +1163,71 @@ export function createRightSideWindow(
 
   let baseRightFillIntensity = 1.08;
   let currentCloseFactor = 0;
+  let currentSwayOffset = 0;
   let currentMood: RightWindowMood = 'lamp';
   let bloodMoonActive = false;
 
+  // Dedicated smooth spring state for the Blood Moon full-window roller shade ("шторка")
+  let shadeCloseFactor = 0;
+  let shadeVelocity = 0;
+  let shadeSettled = true;
+  let shadeTargetClosed = false;
+
+  const updateRightFillLight = () => {
+    const effectiveOcclusion = Math.max(
+      bloodMoonActive && currentMood === 'twilight' ? 0 : currentCloseFactor,
+      shadeCloseFactor,
+    );
+    rightWindowFill.intensity = baseRightFillIntensity * (1 - effectiveOcclusion * 0.78);
+  };
+
+  const applyBloodShadeVisuals = (factor: number) => {
+    const geom = evaluateRightShadeGeometry(factor);
+    bloodShadeMesh.visible = geom.visible;
+    shadeHemGroup.visible = geom.visible;
+    shadeRollerTube.rotation.x = geom.rollerRotationRad;
+
+    if (geom.visible) {
+      bloodShadeMesh.scale.set(1, geom.dropHeight, 1);
+      bloodShadeMesh.position.set(0, geom.centerY, shadeZ);
+
+      const uvSpan = geom.topUvV - geom.bottomUvV;
+      for (let i = 0; i < shadeBaseV.length; i++) {
+        shadeUv.setY(i, geom.bottomUvV + shadeBaseV[i] * uvSpan);
+      }
+      shadeUv.needsUpdate = true;
+
+      shadeHemGroup.position.set(0, geom.bottomBarY, shadeZ + 0.008);
+    }
+
+    updateRightFillLight();
+  };
+
+  const syncRightVelvetDrapes = () => {
+    // In Blood Moon mode keep the plum-velvet side drapes parted cleanly so they frame
+    // the full-window Blood Moon picture shade rather than covering it up.
+    const isBlood = resolveRightWindowBloodShadeTarget(currentMood, bloodMoonActive);
+    const effectiveDrapeClose = isBlood ? 0 : currentCloseFactor;
+    const effectiveSway = isBlood ? 0 : currentSwayOffset;
+    rightCurtains.applyCloseFactor(effectiveDrapeClose, effectiveSway);
+    updateRightFillLight();
+  };
+
   const setCurtainFactor = (closeFactor: number, swayOffset: number) => {
     currentCloseFactor = closeFactor;
-    rightCurtains.applyCloseFactor(closeFactor, swayOffset);
-    rightWindowFill.intensity = baseRightFillIntensity * (1 - closeFactor * 0.78);
+    currentSwayOffset = swayOffset;
+    syncRightVelvetDrapes();
   };
 
   const applyRightWindowAppearance = () => {
     const mood = currentMood;
-    const isBlood = bloodMoonActive && mood === 'twilight';
+    const isBlood = resolveRightWindowBloodShadeTarget(mood, bloodMoonActive);
     const pal = SHARED_EXTERIOR_PALETTE[mood];
+
+    if (shadeTargetClosed !== isBlood) {
+      shadeTargetClosed = isBlood;
+      shadeSettled = false;
+    }
 
     if (isBlood) {
       vistaMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
@@ -982,7 +1260,7 @@ export function createRightSideWindow(
         rightSnowMat.opacity = 0.92;
       }
     }
-    rightWindowFill.intensity = baseRightFillIntensity * (1 - currentCloseFactor * 0.78);
+    syncRightVelvetDrapes();
   };
 
   const setMood = (mood: RightWindowMood) => {
@@ -1002,6 +1280,15 @@ export function createRightSideWindow(
   const update = (dt: number, elapsedSec: number) => {
     stepSnowField(rightSnowField, dt, elapsedSec);
     snowPosAttr.needsUpdate = true;
+
+    const shadeTarget = shadeTargetClosed ? 1 : 0;
+    if (!shadeSettled || Math.abs(shadeTarget - shadeCloseFactor) > 0.001) {
+      const next = stepRightShadeSpring(shadeCloseFactor, shadeTarget, shadeVelocity, dt);
+      shadeCloseFactor = next.value;
+      shadeVelocity = next.velocity;
+      shadeSettled = next.settled;
+      applyBloodShadeVisuals(shadeCloseFactor);
+    }
 
     for (let i = 0; i < animatedCandles.length; i++) {
       const c = animatedCandles[i];

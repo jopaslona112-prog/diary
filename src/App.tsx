@@ -259,7 +259,9 @@ export default function App() {
       data-camera-preset={cameraPreset}
       data-lighting={lightingMood}
       data-moon-visible={String(lightingMood === 'twilight')}
+      data-twilight-stars={String(lightingMood === 'twilight')}
       data-blood-moon={String(bloodMoon)}
+      data-right-window-shade={String(lightingMood === 'twilight' && bloodMoon)}
       data-weather={weatherMode}
       data-troy-audio={troyAudioState}
       data-twilight-owl={twilightOwlState}
