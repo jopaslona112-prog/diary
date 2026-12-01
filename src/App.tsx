@@ -3,6 +3,7 @@ import {
   BookScene,
   type CameraPresetId,
   type LightingMoodId,
+  type OwlWingFlapSource,
   type TroyAudioProximityState,
   type TwilightOwlState,
   type WeatherOverlayMode,
@@ -32,12 +33,17 @@ export default function App() {
       : 'studio',
   );
   const [lightingMood, setLightingMood] = useState<LightingMoodId>('lamp');
+  const [bloodMoon, setBloodMoon] = useState<boolean>(false);
   const [weatherMode, setWeatherMode] = useState<WeatherOverlayMode>('none');
   const [curtainsClosed, setCurtainsClosed] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
   const [pageAudioCount, setPageAudioCount] = useState<number>(0);
   const [troyAudioState, setTroyAudioState] = useState<TroyAudioProximityState>('silent');
   const [twilightOwlState, setTwilightOwlState] = useState<TwilightOwlState>('away');
+  const [owlIdleAttention, setOwlIdleAttention] = useState<boolean>(false);
+  const [owlWingFlapping, setOwlWingFlapping] = useState<boolean>(false);
+  const [owlWingFlapCount, setOwlWingFlapCount] = useState<number>(0);
+  const [owlWingFlapSource, setOwlWingFlapSource] = useState<OwlWingFlapSource>('none');
   const [owlInteractionCount, setOwlInteractionCount] = useState<number>(0);
   const [lastOwlReaction, setLastOwlReaction] = useState<string>('none');
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
@@ -78,6 +84,9 @@ export default function App() {
       onLightingMoodChange: (mood) => {
         setLightingMood(mood);
       },
+      onBloodMoonChange: (active) => {
+        setBloodMoon(active);
+      },
       onCurtainsChange: (closed) => {
         setCurtainsClosed(closed);
       },
@@ -86,6 +95,14 @@ export default function App() {
       },
       onTwilightOwlStateChange: (state) => {
         setTwilightOwlState(state);
+      },
+      onOwlIdleAttentionChange: (attentive) => {
+        setOwlIdleAttention(attentive);
+      },
+      onOwlWingFlapChange: (active, count, source) => {
+        setOwlWingFlapping(active);
+        setOwlWingFlapCount(count);
+        setOwlWingFlapSource(source);
       },
       onOwlInteraction: (count, kind) => {
         setOwlInteractionCount(count);
@@ -215,6 +232,8 @@ export default function App() {
         handleCameraPreset('window-right');
       } else if (e.key === '8') {
         handleCameraPreset('owl');
+      } else if (e.key === '9') {
+        handleCameraPreset('moon');
       } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
         handleToggleCurtains();
       } else if (e.key === 'w' || e.key === 'W' || e.key === 'ц' || e.key === 'Ц') {
@@ -239,9 +258,15 @@ export default function App() {
       data-total-spreads={spreadMetas.length - 1}
       data-camera-preset={cameraPreset}
       data-lighting={lightingMood}
+      data-moon-visible={String(lightingMood === 'twilight')}
+      data-blood-moon={String(bloodMoon)}
       data-weather={weatherMode}
       data-troy-audio={troyAudioState}
       data-twilight-owl={twilightOwlState}
+      data-owl-idle-attention={String(owlIdleAttention)}
+      data-owl-wing-flap={String(owlWingFlapping)}
+      data-owl-wing-flap-count={owlWingFlapCount}
+      data-owl-wing-flap-source={owlWingFlapSource}
       data-owl-interactions={owlInteractionCount}
       data-owl-reaction={lastOwlReaction}
       data-audio-enabled={String(audioEnabled)}
@@ -254,6 +279,18 @@ export default function App() {
         ref={canvasMountRef}
         className="absolute inset-0 w-full h-full touch-none"
         aria-label="Интерактивная 3D-книга. Листайте страницы касанием, клавишами стрелок или перетаскивайте сцену."
+      />
+
+      {/* Subtle crimson Blood Moon atmosphere vignette (pointer-events-none, zero backdrop-filter) */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none fixed inset-0 z-[5] transition-opacity duration-500 ${
+          bloodMoon ? 'opacity-100' : 'opacity-0'
+        }`}
+        style={{
+          background:
+            'radial-gradient(ellipse at 50% 44%, rgba(165, 16, 22, 0.08) 0%, rgba(128, 10, 18, 0.24) 64%, rgba(56, 3, 8, 0.52) 100%)',
+        }}
       />
 
       {/* Minimal Top-Left Editorial Title (clean, zero clutter) */}

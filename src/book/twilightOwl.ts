@@ -1,13 +1,21 @@
 import * as THREE from 'three';
 import {
+  applyOwlPlumageShader,
+  createNormalMapFromHeightCanvas,
+  type OwlPlumageUniformHandle,
+} from './owlPlumageShader';
+import {
+  computeOwlCameraLookAngles,
   createInitialOwlInteractionState,
   evaluateTwilightOwlPose,
+  resetOwlBookIdle,
   stepOwlInteractionState,
   stepTwilightOwlState,
   triggerOwlInteraction,
   type OwlFlightStateData,
   type OwlInteractionKind,
   type OwlInteractionState,
+  type OwlWingFlapSource,
   type TwilightOwlState,
 } from './twilightOwlMath';
 
@@ -15,11 +23,22 @@ export interface TwilightOwlRig {
   group: THREE.Group;
   hitProxy: THREE.Mesh;
   setTwilightActive: (active: boolean) => void;
-  setHoverState: (hovered: boolean, pointerYaw?: number, pointerPitch?: number) => void;
+  setHoverState: (
+    hovered: boolean,
+    pointerYaw?: number,
+    pointerPitch?: number,
+    directHovered?: boolean,
+  ) => void;
+  setCameraPosition: (x: number, y: number, z: number) => void;
+  notifyBookInteraction: () => void;
+  isIdleAttentive: () => boolean;
+  isWingFlapping: () => boolean;
+  getWingFlapCount: () => number;
+  getWingFlapSource: () => OwlWingFlapSource;
   triggerInteraction: () => Exclude<OwlInteractionKind, 'none'> | null;
   getInteractionCount: () => number;
   getActiveInteraction: () => OwlInteractionKind;
-  update: (dt: number, elapsedSec: number) => TwilightOwlState;
+  update: (dt: number, elapsedSec: number, idleDt?: number) => TwilightOwlState;
   getState: () => TwilightOwlState;
   disposables: Array<{ dispose: () => void }>;
 }
@@ -39,9 +58,10 @@ function createDeterministicRand(seed: number): () => number {
  *   - u = 0.5 (x = 512) is dead-center front (+Z), u in [0.5 - 0.25, 0.5 + 0.25] spans front hemisphere
  *   - v = 1.0 (y = 0) is crown zenith (+Y), v = 0.5 (y = 256) is eye/cheek equator, v = 0.0 (y = 512) is neck
  */
-function createUnifiedSnowyHeadTextures(): {
+function createUnifiedSnowyHeadTextures(anisotropy: number): {
   albedo: THREE.CanvasTexture;
-  bump: THREE.CanvasTexture;
+  height: THREE.CanvasTexture;
+  normal: THREE.DataTexture;
 } {
   const w = 1024;
   const h = 512;
@@ -242,12 +262,16 @@ function createUnifiedSnowyHeadTextures(): {
   albedo.colorSpace = THREE.SRGBColorSpace;
   albedo.wrapS = THREE.RepeatWrapping;
   albedo.wrapT = THREE.ClampToEdgeWrapping;
+  albedo.anisotropy = anisotropy;
 
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  bump.wrapS = THREE.RepeatWrapping;
-  bump.wrapT = THREE.ClampToEdgeWrapping;
+  const height = new THREE.CanvasTexture(bumpCanvas);
+  height.wrapS = THREE.RepeatWrapping;
+  height.wrapT = THREE.ClampToEdgeWrapping;
+  height.anisotropy = anisotropy;
 
-  return { albedo, bump };
+  const normal = createNormalMapFromHeightCanvas(bumpCanvas, 2.2, true, anisotropy);
+
+  return { albedo, height, normal };
 }
 
 /**
@@ -257,9 +281,10 @@ function createUnifiedSnowyHeadTextures(): {
  *  - Lower 60% (breast & belly): crisp, dense, tight wavy dark espresso-brown horizontal bars
  *    interwoven with silky white feather barbules.
  */
-function createSnowyBodyTextures(): {
+function createSnowyBodyTextures(anisotropy: number): {
   albedo: THREE.CanvasTexture;
-  bump: THREE.CanvasTexture;
+  height: THREE.CanvasTexture;
+  normal: THREE.DataTexture;
 } {
   const w = 1024;
   const h = 512;
@@ -401,20 +426,25 @@ function createSnowyBodyTextures(): {
   albedo.colorSpace = THREE.SRGBColorSpace;
   albedo.wrapS = THREE.RepeatWrapping;
   albedo.wrapT = THREE.ClampToEdgeWrapping;
+  albedo.anisotropy = anisotropy;
 
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  bump.wrapS = THREE.RepeatWrapping;
-  bump.wrapT = THREE.ClampToEdgeWrapping;
+  const height = new THREE.CanvasTexture(bumpCanvas);
+  height.wrapS = THREE.RepeatWrapping;
+  height.wrapT = THREE.ClampToEdgeWrapping;
+  height.anisotropy = anisotropy;
 
-  return { albedo, bump };
+  const normal = createNormalMapFromHeightCanvas(bumpCanvas, 2.5, true, anisotropy);
+
+  return { albedo, height, normal };
 }
 
 /**
  * Generates silky snow-white downy feather texture for the plump feathered snowshoe paws & blink eyelids.
  */
-function createSnowyDownTextures(): {
+function createSnowyDownTextures(anisotropy: number): {
   albedo: THREE.CanvasTexture;
-  bump: THREE.CanvasTexture;
+  height: THREE.CanvasTexture;
+  normal: THREE.DataTexture;
 } {
   const w = 256;
   const h = 256;
@@ -467,21 +497,26 @@ function createSnowyDownTextures(): {
   albedo.colorSpace = THREE.SRGBColorSpace;
   albedo.wrapS = THREE.RepeatWrapping;
   albedo.wrapT = THREE.RepeatWrapping;
+  albedo.anisotropy = anisotropy;
 
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  bump.wrapS = THREE.RepeatWrapping;
-  bump.wrapT = THREE.RepeatWrapping;
+  const height = new THREE.CanvasTexture(bumpCanvas);
+  height.wrapS = THREE.RepeatWrapping;
+  height.wrapT = THREE.RepeatWrapping;
+  height.anisotropy = anisotropy;
 
-  return { albedo, bump };
+  const normal = createNormalMapFromHeightCanvas(bumpCanvas, 2.2, true, anisotropy);
+
+  return { albedo, height, normal };
 }
 
 /**
  * Generates photorealistic broad inner wing (scapulars + coverts + secondaries) texture matching
  * the exact painterly dappled Snowy Owl wing in the reference photo.
  */
-function createSnowyInnerWingTextures(): {
+function createSnowyInnerWingTextures(anisotropy: number): {
   albedo: THREE.CanvasTexture;
-  bump: THREE.CanvasTexture;
+  height: THREE.CanvasTexture;
+  normal: THREE.DataTexture;
 } {
   const w = 512;
   const h = 512;
@@ -618,17 +653,23 @@ function createSnowyInnerWingTextures(): {
 
   const albedo = new THREE.CanvasTexture(canvas);
   albedo.colorSpace = THREE.SRGBColorSpace;
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  return { albedo, bump };
+  albedo.anisotropy = anisotropy;
+
+  const height = new THREE.CanvasTexture(bumpCanvas);
+  height.anisotropy = anisotropy;
+
+  const normal = createNormalMapFromHeightCanvas(bumpCanvas, 2.8, false, anisotropy);
+  return { albedo, height, normal };
 }
 
 /**
  * Generates crisp continuous outer primary hand-wing & tail texture with parallel white-and-warm-buff
  * flight feathers, distinct white rachis shafts, and bold dark espresso transverse bars.
  */
-function createSnowyPrimaryFanTextures(): {
+function createSnowyPrimaryFanTextures(anisotropy: number): {
   albedo: THREE.CanvasTexture;
-  bump: THREE.CanvasTexture;
+  height: THREE.CanvasTexture;
+  normal: THREE.DataTexture;
 } {
   const w = 512;
   const h = 512;
@@ -705,15 +746,20 @@ function createSnowyPrimaryFanTextures(): {
 
   const albedo = new THREE.CanvasTexture(canvas);
   albedo.colorSpace = THREE.SRGBColorSpace;
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  return { albedo, bump };
+  albedo.anisotropy = anisotropy;
+
+  const height = new THREE.CanvasTexture(bumpCanvas);
+  height.anisotropy = anisotropy;
+
+  const normal = createNormalMapFromHeightCanvas(bumpCanvas, 2.4, false, anisotropy);
+  return { albedo, height, normal };
 }
 
 /**
  * Generates ONE unified photorealistic glossy eyeball texture + selective iris-only emissiveMap
  * (pure obsidian jet-black pupil encircled by vivid fiery burnt-orange striated iris & sky glint).
  */
-function createUnifiedOwlEyeTextures(): {
+function createUnifiedOwlEyeTextures(anisotropy: number): {
   albedo: THREE.CanvasTexture;
   emissive: THREE.CanvasTexture;
 } {
@@ -799,9 +845,11 @@ function createUnifiedOwlEyeTextures(): {
 
   const albedo = new THREE.CanvasTexture(canvas);
   albedo.colorSpace = THREE.SRGBColorSpace;
+  albedo.anisotropy = anisotropy;
 
   const emissive = new THREE.CanvasTexture(emCanvas);
   emissive.colorSpace = THREE.SRGBColorSpace;
+  emissive.anisotropy = anisotropy;
 
   return { albedo, emissive };
 }
@@ -944,11 +992,10 @@ function createSculptedSnowyTorsoGeometry(): THREE.BufferGeometry {
 
 /**
  * Builds a BROAD, deeply cambered, closed avian INNER WING (scapulars + coverts + secondaries)
- * whose root bevels seamlessly inward into the owl's shoulder (ZERO shelf step!) and whose broad
- * rounded chord (`0.245m`) hugs the flank snugly when folded and sweeps majestically when spread.
- * Local coords: +X = wing span (0..0.255), +Y = dorsal outer surface, +Z = forward leading edge.
+ * with strictly outward-facing normals for both right (`side = 1`) and left (`side = -1`) wings
+ * (ZERO negative-scale normal/tangent inversion artifacts!).
  */
-function createInnerWingGeometry(): THREE.BufferGeometry {
+function createInnerWingGeometry(side: 1 | -1): THREE.BufferGeometry {
   const segU = 22;
   const segV = 16;
   const positions: number[] = [];
@@ -957,7 +1004,7 @@ function createInnerWingGeometry(): THREE.BufferGeometry {
 
   const evalPt = (u: number, v: number, isTop: boolean): [number, number, number] => {
     const span = 0.255;
-    const x = u * span;
+    const x = side * u * span;
 
     // Broad, authentic owl wing chord (rounded leading shoulder + deep scalloped secondary rear chord)
     const leadZ = 0.090 * Math.sin(Math.pow(u, 0.52) * Math.PI * 0.88 + 0.28);
@@ -988,13 +1035,18 @@ function createInnerWingGeometry(): THREE.BufferGeometry {
     }
   }
   const stride = segV + 1;
+  // Top surface outward normal = +Y (for side=1: (+Z)x(+X)=+Y -> (a,d,b); for side=-1: (-X)x(+Z)=+Y -> (a,b,d))
   for (let iu = 0; iu < segU; iu++) {
     for (let iv = 0; iv < segV; iv++) {
       const a = iu * stride + iv;
       const b = (iu + 1) * stride + iv;
       const c = (iu + 1) * stride + (iv + 1);
       const d = iu * stride + (iv + 1);
-      indices.push(a, b, d, b, c, d);
+      if (side === 1) {
+        indices.push(a, d, b, b, d, c);
+      } else {
+        indices.push(a, b, d, b, c, d);
+      }
     }
   }
 
@@ -1008,13 +1060,18 @@ function createInnerWingGeometry(): THREE.BufferGeometry {
       uvs.push(u, v);
     }
   }
+  // Bottom surface outward normal = -Y
   for (let iu = 0; iu < segU; iu++) {
     for (let iv = 0; iv < segV; iv++) {
       const a = baseOffset + iu * stride + iv;
       const b = baseOffset + (iu + 1) * stride + iv;
       const c = baseOffset + (iu + 1) * stride + (iv + 1);
       const d = baseOffset + iu * stride + (iv + 1);
-      indices.push(a, d, b, b, d, c);
+      if (side === 1) {
+        indices.push(a, b, d, b, c, d);
+      } else {
+        indices.push(a, d, b, b, d, c);
+      }
     }
   }
 
@@ -1027,11 +1084,11 @@ function createInnerWingGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Builds ONE broad, gracefully rounded, closed 3D OUTER PRIMARY HAND-WING BLADE seamlessly rooted
- * inside the carpal wrist sleeve (`-0.045` overlap -> ZERO hinge gap!), with soft scalloped slotted
- * owl primary wingtips so spread wings look genuinely wide, lush, and aerodynamic!
+ * Builds ONE broad, gracefully rounded, closed 3D OUTER PRIMARY HAND-WING BLADE with strictly
+ * outward-facing normals for both right (`side = 1`) and left (`side = -1`) wings, subtly stepped
+ * beneath the inner covert lip at its root so coverts imbricate cleanly over primaries (ZERO clipping!).
  */
-function createOuterPrimaryFanGeometry(): THREE.BufferGeometry {
+function createOuterPrimaryFanGeometry(side: 1 | -1): THREE.BufferGeometry {
   const segU = 20;
   const segV = 18;
   const positions: number[] = [];
@@ -1039,20 +1096,19 @@ function createOuterPrimaryFanGeometry(): THREE.BufferGeometry {
   const indices: number[] = [];
 
   const evalPt = (u: number, v: number, isTop: boolean): [number, number, number] => {
-    // Graceful broad rounded owl wingtip with subtle slotted outer primary pinion scallops
     const roundTip = Math.sin(v * Math.PI * 0.85 + 0.18);
     const pinionNotch = Math.pow(u, 2.8) * Math.sin(v * Math.PI * 5.0) * 0.014;
-    const x = -0.065 + u * (0.265 + roundTip * 0.066) + pinionNotch;
+    const x = side * (-0.062 + u * (0.264 + roundTip * 0.066) + pinionNotch);
 
-    // Broad owl hand-wing chord tapering smoothly into a rounded feathered tip
     const leadZ = 0.078 * (1 - Math.pow(u, 1.45) * 0.84);
     const trailZ = -0.146 * Math.sin((1 - u * 0.84) * Math.PI * 0.62 + 0.14);
     const z = trailZ + (leadZ - trailZ) * v;
 
-    // Gentle avian downward tip camber hugging the lower hip when folded & arching smoothly in flight
+    // Gentle avian downward tip camber + anatomical ventral step beneath inner covert overlap zone
     const chordArch = Math.sin(v * Math.PI);
-    const camberY = chordArch * (1 - u * 0.55) * 0.026 - u * u * 0.028;
-    const thickness = chordArch * (0.0072 * (1 - u * 0.72) + 0.0015);
+    const rootUnderStep = -0.0085 * Math.pow(Math.max(0, 1 - u / 0.34), 1.6);
+    const camberY = chordArch * (1 - u * 0.55) * 0.025 - u * u * 0.028 + rootUnderStep;
+    const thickness = chordArch * (0.0068 * (1 - u * 0.72) + 0.0014);
     const y = camberY + (isTop ? thickness : -thickness * 0.45);
 
     return [x, y, z];
@@ -1074,7 +1130,11 @@ function createOuterPrimaryFanGeometry(): THREE.BufferGeometry {
       const b = (iu + 1) * stride + iv;
       const c = (iu + 1) * stride + (iv + 1);
       const d = iu * stride + (iv + 1);
-      indices.push(a, b, d, b, c, d);
+      if (side === 1) {
+        indices.push(a, d, b, b, d, c);
+      } else {
+        indices.push(a, b, d, b, c, d);
+      }
     }
   }
 
@@ -1094,7 +1154,11 @@ function createOuterPrimaryFanGeometry(): THREE.BufferGeometry {
       const b = baseOffset + (iu + 1) * stride + iv;
       const c = baseOffset + (iu + 1) * stride + (iv + 1);
       const d = baseOffset + iu * stride + (iv + 1);
-      indices.push(a, d, b, b, d, c);
+      if (side === 1) {
+        indices.push(a, b, d, b, c, d);
+      } else {
+        indices.push(a, d, b, b, d, c);
+      }
     }
   }
 
@@ -1107,7 +1171,7 @@ function createOuterPrimaryFanGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Builds an individual barred snow-white & warm-buff tail rectrix feather extending downward (-Y).
+ * Builds an individual sleek barred snow-white & warm-buff tail rectrix feather extending downward (-Y).
  */
 function createTailRectrixGeometry(): THREE.BufferGeometry {
   const shape = new THREE.Shape();
@@ -1118,10 +1182,10 @@ function createTailRectrixGeometry(): THREE.BufferGeometry {
   shape.closePath();
 
   const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.005,
+    depth: 0.0028,
     bevelEnabled: true,
-    bevelThickness: 0.0016,
-    bevelSize: 0.0016,
+    bevelThickness: 0.0008,
+    bevelSize: 0.0010,
     bevelSegments: 1,
   });
 
@@ -1197,11 +1261,12 @@ function createUnifiedEyeballGeometry(radius: number): THREE.BufferGeometry {
  *  - Extra-fluffy snow-white feathered paws gripping the smooth snow pillow with hooked dark talons
  *  - Full live gaze tracking + deterministic interactive click reactions (`hoot`, `wing-stretch`, `curious-tilt`)
  */
-export function createTwilightOwlRig(): TwilightOwlRig {
+export function createTwilightOwlRig(anisotropy: number = 4): TwilightOwlRig {
   const group = new THREE.Group();
   group.name = 'twilight-courtyard-owl';
   group.visible = false;
 
+  const maxAniso = Math.max(1, anisotropy);
   const disposables: Array<{ dispose: () => void }> = [];
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     disposables.push(g);
@@ -1216,103 +1281,140 @@ export function createTwilightOwlRig(): TwilightOwlRig {
     return t;
   };
 
-  const { albedo: headTex, bump: headBumpTex } = createUnifiedSnowyHeadTextures();
+  const { albedo: headTex, height: headHeightTex, normal: headNormalTex } =
+    createUnifiedSnowyHeadTextures(maxAniso);
   trackTex(headTex);
-  trackTex(headBumpTex);
+  trackTex(headHeightTex);
+  trackTex(headNormalTex);
 
-  const { albedo: bodyTex, bump: bodyBumpTex } = createSnowyBodyTextures();
+  const { albedo: bodyTex, height: bodyHeightTex, normal: bodyNormalTex } =
+    createSnowyBodyTextures(maxAniso);
   trackTex(bodyTex);
-  trackTex(bodyBumpTex);
+  trackTex(bodyHeightTex);
+  trackTex(bodyNormalTex);
 
-  const { albedo: downTex, bump: downBumpTex } = createSnowyDownTextures();
+  const { albedo: downTex, height: downHeightTex, normal: downNormalTex } =
+    createSnowyDownTextures(maxAniso);
   trackTex(downTex);
-  trackTex(downBumpTex);
+  trackTex(downHeightTex);
+  trackTex(downNormalTex);
 
-  const { albedo: innerWingTex, bump: innerWingBumpTex } = createSnowyInnerWingTextures();
+  const { albedo: innerWingTex, height: innerWingHeightTex, normal: innerWingNormalTex } =
+    createSnowyInnerWingTextures(maxAniso);
   trackTex(innerWingTex);
-  trackTex(innerWingBumpTex);
+  trackTex(innerWingHeightTex);
+  trackTex(innerWingNormalTex);
 
-  const { albedo: primaryFanTex, bump: primaryFanBumpTex } = createSnowyPrimaryFanTextures();
+  const { albedo: primaryFanTex, height: primaryFanHeightTex, normal: primaryFanNormalTex } =
+    createSnowyPrimaryFanTextures(maxAniso);
   trackTex(primaryFanTex);
-  trackTex(primaryFanBumpTex);
+  trackTex(primaryFanHeightTex);
+  trackTex(primaryFanNormalTex);
 
-  const { albedo: eyeAlbedoTex, emissive: eyeEmissiveTex } = createUnifiedOwlEyeTextures();
+  const { albedo: eyeAlbedoTex, emissive: eyeEmissiveTex } =
+    createUnifiedOwlEyeTextures(maxAniso);
   trackTex(eyeAlbedoTex);
   trackTex(eyeEmissiveTex);
 
   const eyeGlowTex = trackTex(createOwlEyeRingGlowTexture());
 
+  const plumageUniformHandles: OwlPlumageUniformHandle[] = [];
+
   const headPlumageMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: headTex,
-      bumpMap: headBumpTex,
-      bumpScale: 0.022,
-      emissive: new THREE.Color(0x4c4e5c),
-      emissiveIntensity: 0.19,
+      normalMap: headNormalTex,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      emissive: new THREE.Color(0x4c5264),
+      emissiveIntensity: 0.14,
       roughness: 0.88,
       metalness: 0.0,
       fog: false,
     }),
   );
+  plumageUniformHandles.push(applyOwlPlumageShader(headPlumageMat, 'head', headHeightTex));
 
   const bodyPlumageMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: bodyTex,
-      bumpMap: bodyBumpTex,
-      bumpScale: 0.024,
-      emissive: new THREE.Color(0x474956),
-      emissiveIntensity: 0.17,
+      normalMap: bodyNormalTex,
+      normalScale: new THREE.Vector2(1.08, 1.08),
+      emissive: new THREE.Color(0x484d5e),
+      emissiveIntensity: 0.13,
       roughness: 0.90,
       metalness: 0.0,
       fog: false,
     }),
   );
+  plumageUniformHandles.push(applyOwlPlumageShader(bodyPlumageMat, 'torso', bodyHeightTex));
 
   const snowDownMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: downTex,
-      bumpMap: downBumpTex,
-      bumpScale: 0.022,
-      emissive: new THREE.Color(0x484a56),
-      emissiveIntensity: 0.16,
+      normalMap: downNormalTex,
+      normalScale: new THREE.Vector2(0.96, 0.96),
+      emissive: new THREE.Color(0x494e5e),
+      emissiveIntensity: 0.13,
       roughness: 0.92,
       metalness: 0.0,
       fog: false,
     }),
   );
+  plumageUniformHandles.push(applyOwlPlumageShader(snowDownMat, 'down', downHeightTex));
 
+  // Inner covert wing layers strictly above the outer primary root via polygonOffset + custom shader
   const innerWingMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: innerWingTex,
-      bumpMap: innerWingBumpTex,
-      bumpScale: 0.026,
-      emissive: new THREE.Color(0x444652),
-      emissiveIntensity: 0.17,
+      normalMap: innerWingNormalTex,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      emissive: new THREE.Color(0x474c5c),
+      emissiveIntensity: 0.13,
       roughness: 0.87,
       metalness: 0.0,
-      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       fog: false,
     }),
   );
+  plumageUniformHandles.push(applyOwlPlumageShader(innerWingMat, 'innerWing', innerWingHeightTex));
 
   const primaryWingMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: primaryFanTex,
-      bumpMap: primaryFanBumpTex,
-      bumpScale: 0.020,
-      emissive: new THREE.Color(0x42424d),
-      emissiveIntensity: 0.16,
+      normalMap: primaryFanNormalTex,
+      normalScale: new THREE.Vector2(1.02, 1.02),
+      emissive: new THREE.Color(0x444958),
+      emissiveIntensity: 0.12,
       roughness: 0.85,
       metalness: 0.01,
-      side: THREE.DoubleSide,
       fog: false,
     }),
   );
+  plumageUniformHandles.push(
+    applyOwlPlumageShader(primaryWingMat, 'primaryWing', primaryFanHeightTex),
+  );
+
+  const tailRectrixMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: primaryFanTex,
+      normalMap: primaryFanNormalTex,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      emissive: new THREE.Color(0x424654),
+      emissiveIntensity: 0.12,
+      roughness: 0.86,
+      metalness: 0.01,
+      fog: false,
+    }),
+  );
+  plumageUniformHandles.push(applyOwlPlumageShader(tailRectrixMat, 'tail', primaryFanHeightTex));
 
   const slateBeakMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -1332,6 +1434,9 @@ export function createTwilightOwlRig(): TwilightOwlRig {
       emissiveIntensity: 0.08,
       roughness: 0.42,
       metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: -1.5,
+      polygonOffsetUnits: -1.5,
       fog: false,
     }),
   );
@@ -1454,8 +1559,9 @@ export function createTwilightOwlRig(): TwilightOwlRig {
   const tailRectrixGeo = trackGeo(createTailRectrixGeometry());
   const tailFeathers: Array<{ mesh: THREE.Mesh; idx: number }> = [];
   for (const idx of [-2, -1, 0, 1, 2]) {
-    const feather = new THREE.Mesh(tailRectrixGeo, primaryWingMat);
-    feather.position.set(idx * 0.013, 0, -Math.abs(idx) * 0.003);
+    const feather = new THREE.Mesh(tailRectrixGeo, tailRectrixMat);
+    // Cleanly imbricated Z spacing (> feather thickness) eliminates tail feather intersection
+    feather.position.set(idx * 0.013, 0, -Math.abs(idx) * 0.0054 + idx * 0.0007);
     const lenScale = 1 - Math.abs(idx) * 0.05;
     feather.scale.set(1, lenScale, 1);
     tailPivot.add(feather);
@@ -1463,11 +1569,8 @@ export function createTwilightOwlRig(): TwilightOwlRig {
   }
 
   // =========================================================================
-  // 4. BROAD CONTINUOUS TWO-JOINTED CAMBERED OWL WINGS (FLUSH FOLD + MAJESTIC ARCH!)
+  // 4. BROAD CONTINUOUS TWO-JOINTED CAMBERED OWL WINGS (OUTWARD NORMALS, ZERO MIRROR FLIP!)
   // =========================================================================
-  const innerWingGeo = trackGeo(createInnerWingGeometry());
-  const outerPrimaryGeo = trackGeo(createOuterPrimaryFanGeometry());
-
   interface WingAssembly {
     side: -1 | 1;
     shoulderPivot: THREE.Group;
@@ -1480,18 +1583,17 @@ export function createTwilightOwlRig(): TwilightOwlRig {
     shoulderPivot.position.set(side * 0.078, 0.262, -0.006);
     shoulderPivot.rotation.order = 'YXZ';
 
-    const wingMirror = new THREE.Group();
-    wingMirror.scale.x = side;
-    shoulderPivot.add(wingMirror);
-
-    const innerMesh = new THREE.Mesh(innerWingGeo, innerWingMat);
-    wingMirror.add(innerMesh);
+    const innerMesh = new THREE.Mesh(trackGeo(createInnerWingGeometry(side)), innerWingMat);
+    shoulderPivot.add(innerMesh);
 
     const elbowPivot = new THREE.Group();
-    elbowPivot.position.set(0.228, -0.012, -0.008);
-    wingMirror.add(elbowPivot);
+    elbowPivot.position.set(side * 0.228, -0.012, -0.008);
+    shoulderPivot.add(elbowPivot);
 
-    const outerMesh = new THREE.Mesh(outerPrimaryGeo, primaryWingMat);
+    const outerMesh = new THREE.Mesh(
+      trackGeo(createOuterPrimaryFanGeometry(side)),
+      primaryWingMat,
+    );
     elbowPivot.add(outerMesh);
 
     torsoGroup.add(shoulderPivot);
@@ -1546,7 +1648,10 @@ export function createTwilightOwlRig(): TwilightOwlRig {
   // Unified glossy 3D eyeballs seated cleanly inside the head's sculpted orbital cups
   const eyeballGeo = trackGeo(createUnifiedEyeballGeometry(0.0238));
   const lashRimGeo = trackGeo(new THREE.TorusGeometry(0.0240, 0.0038, 8, 26));
-  const eyelidGeo = trackGeo(new THREE.SphereGeometry(0.0268, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.52));
+  const eyelidGeo = trackGeo(
+    new THREE.SphereGeometry(0.0252, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
+  );
+  eyelidGeo.scale(1.03, 0.93, 0.72);
 
   interface EyeRig {
     eyeball: THREE.Mesh;
@@ -1601,19 +1706,55 @@ export function createTwilightOwlRig(): TwilightOwlRig {
   };
   let interactionState: OwlInteractionState = createInitialOwlInteractionState();
   let twilightActive = false;
+  let lastCamX = Number.NaN;
+  let lastCamY = Number.NaN;
+  let lastCamZ = Number.NaN;
 
   const setTwilightActive = (active: boolean) => {
     twilightActive = active;
   };
 
-  const setHoverState = (hovered: boolean, pointerYaw: number = 0, pointerPitch: number = 0) => {
-    interactionState = {
-      ...interactionState,
-      hovered,
-      pointerYaw,
-      pointerPitch,
-    };
+  const setHoverState = (
+    hovered: boolean,
+    pointerYaw: number = 0,
+    pointerPitch: number = 0,
+    directHovered: boolean = hovered,
+  ) => {
+    interactionState.hovered = hovered;
+    interactionState.pointerYaw = pointerYaw;
+    interactionState.pointerPitch = pointerPitch;
+    interactionState.directHovered = directHovered;
   };
+
+  const setCameraPosition = (x: number, y: number, z: number) => {
+    if (
+      Math.abs(x - lastCamX) < 1e-4 &&
+      Math.abs(y - lastCamY) < 1e-4 &&
+      Math.abs(z - lastCamZ) < 1e-4
+    ) {
+      return;
+    }
+    lastCamX = x;
+    lastCamY = y;
+    lastCamZ = z;
+    const { yaw, pitch } = computeOwlCameraLookAngles(x, y, z);
+    interactionState.cameraLookYaw = yaw;
+    interactionState.cameraLookPitch = pitch;
+  };
+
+  const notifyBookInteraction = () => {
+    interactionState = resetOwlBookIdle(interactionState);
+  };
+
+  const isIdleAttentive = (): boolean =>
+    flightState.state === 'perched' && interactionState.idleAttentionBlend > 0.35;
+
+  const isWingFlapping = (): boolean =>
+    flightState.state === 'perched' && interactionState.wingFlapActive;
+
+  const getWingFlapCount = (): number => interactionState.wingFlapCount;
+
+  const getWingFlapSource = (): OwlWingFlapSource => interactionState.wingFlapSource;
 
   const triggerInteraction = (): Exclude<OwlInteractionKind, 'none'> | null => {
     const res = triggerOwlInteraction(interactionState, flightState.state);
@@ -1621,9 +1762,9 @@ export function createTwilightOwlRig(): TwilightOwlRig {
     return res.triggered;
   };
 
-  const update = (dt: number, elapsedSec: number): TwilightOwlState => {
+  const update = (dt: number, elapsedSec: number, idleDt?: number): TwilightOwlState => {
     flightState = stepTwilightOwlState(flightState, twilightActive, dt);
-    interactionState = stepOwlInteractionState(interactionState, flightState.state, dt);
+    interactionState = stepOwlInteractionState(interactionState, flightState.state, dt, idleDt);
     const pose = evaluateTwilightOwlPose(flightState, elapsedSec, interactionState);
 
     group.visible = pose.visible;
@@ -1686,16 +1827,24 @@ export function createTwilightOwlRig(): TwilightOwlRig {
       wing.shoulderPivot.rotation.x = 0.20 * fold + (0.20 + display * 0.86) * spreadOpen;
       wing.shoulderPivot.rotation.y = s * (-0.26 * fold - (0.10 + display * 0.14) * spreadOpen);
 
-      // Seamless carpal hand-wing articulation (natural arched gull-wing tip when spread!)
-      wing.elbowPivot.position.x = 0.214 * (1 - elbowFold) + 0.140 * elbowFold;
+      // Seamless carpal hand-wing articulation (mirrored explicitly via `s` with zero negative scale!)
+      wing.elbowPivot.position.x = s * (0.214 * (1 - elbowFold) + 0.140 * elbowFold);
       wing.elbowPivot.position.y = -0.010 * (1 - elbowFold) - 0.014 * elbowFold;
-      wing.elbowPivot.rotation.y = 0.24 * elbowFold - 0.04 * (1 - elbowFold);
-      wing.elbowPivot.rotation.z = -0.10 * elbowFold + (-0.16 + flap * 0.10) * (1 - elbowFold);
+      wing.elbowPivot.rotation.y = s * (0.24 * elbowFold - 0.04 * (1 - elbowFold));
+      wing.elbowPivot.rotation.z =
+        s * (-0.10 * elbowFold + (-0.16 + flap * 0.16 + pose.wingWristLag * 0.55) * (1 - elbowFold));
       wing.elbowPivot.scale.set(
         1 - elbowFold * 0.24,
         1,
         1 - elbowFold * 0.22,
       );
+    }
+
+    // 4b) Update custom GLSL plumage shader uniforms (zero allocations)
+    const twilightRimStrength = twilightActive ? 1.0 : 0.45;
+    for (let i = 0; i < plumageUniformHandles.length; i++) {
+      plumageUniformHandles[i].uTime.value = elapsedSec;
+      plumageUniformHandles[i].uTwilightStrength.value = twilightRimStrength;
     }
 
     // 5) Head gaze tracking, curious tilt & hinged dark charcoal-slate beak
@@ -1725,6 +1874,12 @@ export function createTwilightOwlRig(): TwilightOwlRig {
     hitProxy,
     setTwilightActive,
     setHoverState,
+    setCameraPosition,
+    notifyBookInteraction,
+    isIdleAttentive,
+    isWingFlapping,
+    getWingFlapCount,
+    getWingFlapSource,
     triggerInteraction,
     getInteractionCount: () => interactionState.reactionCount,
     getActiveInteraction: () => interactionState.activeKind,

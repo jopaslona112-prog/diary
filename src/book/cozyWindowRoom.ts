@@ -16,7 +16,8 @@ import {
   evaluateWindowFrostMask,
   evaluateWindowSnowHeight,
 } from './windowSnowMath';
-import type { OwlInteractionKind, TwilightOwlState } from './twilightOwlMath';
+import type { OwlInteractionKind, OwlWingFlapSource, TwilightOwlState } from './twilightOwlMath';
+import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 
 export type RoomLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -25,15 +26,29 @@ export interface CozyWindowRoomRig {
   curtainHitMeshes: THREE.Mesh[];
   rightWindowHitProxy: THREE.Mesh;
   owlHitProxy: THREE.Mesh;
-  update: (dt: number, elapsedSec: number) => void;
+  moonHitProxy: THREE.Mesh;
+  update: (dt: number, elapsedSec: number, idleDt?: number) => void;
   setMood: (mood: RoomLightingMood) => void;
+  setBloodMoon: (active: boolean) => void;
+  setMoonHovered: (hovered: boolean) => void;
   setPixelRatio: (pixelRatio: number) => void;
   setCurtainsClosed: (closed: boolean) => void;
   toggleCurtains: () => boolean;
   isCurtainsClosed: () => boolean;
   isCurtainAnimating: () => boolean;
   getOwlState: () => TwilightOwlState;
-  setOwlHover: (hovered: boolean, pointerYaw?: number, pointerPitch?: number) => void;
+  setOwlHover: (
+    hovered: boolean,
+    pointerYaw?: number,
+    pointerPitch?: number,
+    directHovered?: boolean,
+  ) => void;
+  setOwlCameraPosition: (x: number, y: number, z: number) => void;
+  notifyBookInteraction: () => void;
+  isOwlIdleAttentive: () => boolean;
+  isOwlWingFlapping: () => boolean;
+  getOwlWingFlapCount: () => number;
+  getOwlWingFlapSource: () => OwlWingFlapSource;
   triggerOwlInteraction: () => Exclude<OwlInteractionKind, 'none'> | null;
   getOwlInteractionCount: () => number;
   disposables: Array<{ dispose: () => void }>;
@@ -1906,6 +1921,8 @@ export function createCozyWindowRoom(
   let curtainCloseFactor = 0;
   let curtainVelocity = 0;
   let curtainSettled = true;
+  let currentMood: RoomLightingMood = 'lamp';
+  let bloodMoonActive = false;
 
   const applyCurtainFactor = (val: number, vel: number) => {
     const sway = Math.max(-0.12, Math.min(0.12, -vel * 0.045));
@@ -1927,54 +1944,113 @@ export function createCozyWindowRoom(
     return curtainsClosed;
   };
 
-  const setMood = (mood: RoomLightingMood) => {
-    exteriorDiorama.setMood(mood);
-    rightWindow.setMood(mood);
-    ambientDust.setMood(mood);
+  const applyRoomAppearance = () => {
+    const mood = currentMood;
+    const isBlood = bloodMoonActive && mood === 'twilight';
 
-    if (mood === 'daylight') {
-      warmRoomGlow.color.setHex(0xffe6c2);
-      warmRoomGlow.intensity = 1.35;
-      windowMoonFill.color.setHex(0xd8e8fa);
-      baseMoonFillIntensity = 1.8;
-      fairyBulbMat.emissiveIntensity = 1.15;
-      baseCandleIntensity = 0.85;
-      snowMat.opacity = 0.96;
-      exteriorSnowMat.color.setHex(0xedf4fc);
-      exteriorSnowMat.emissive.setHex(0x6e90ba);
-      exteriorSnowMat.emissiveIntensity = 0.28;
-    } else if (mood === 'twilight') {
-      warmRoomGlow.color.setHex(0xffad59);
-      warmRoomGlow.intensity = 2.35;
-      windowMoonFill.color.setHex(0x8d88e8);
-      baseMoonFillIntensity = 1.4;
-      fairyBulbMat.emissiveIntensity = 2.4;
-      baseCandleIntensity = 1.65;
+    exteriorDiorama.setBloodMoon(isBlood);
+    rightWindow.setBloodMoon(isBlood);
+    ambientDust.setBloodMoon(isBlood);
+
+    if (isBlood) {
+      warmRoomGlow.color.setHex(BLOOD_MOON_SCENE_PALETTE.roomWarmGlow);
+      warmRoomGlow.intensity = BLOOD_MOON_SCENE_PALETTE.roomWarmGlowIntensity;
+      windowMoonFill.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowMoonFill);
+      baseMoonFillIntensity = BLOOD_MOON_SCENE_PALETTE.windowMoonFillIntensity;
+      leftCandleGlow.color.setHex(BLOOD_MOON_SCENE_PALETTE.candleGlow);
+      rightCandleGlow.color.setHex(BLOOD_MOON_SCENE_PALETTE.candleGlow);
+      baseCandleIntensity = BLOOD_MOON_SCENE_PALETTE.candleIntensity;
+      candleHaloMat.color.setHex(0xff3028);
+      flameMat.color.setHex(0xff5e4d);
+      amberJarMat.emissive.setHex(0xc8161a);
+      creamWaxMat.emissive.setHex(0xd41a20);
+      honeyWaxMat.emissive.setHex(0xd41a20);
+      fairyHaloMat.color.setHex(0xff2c28);
+      fairyBulbMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.fairyBulbColor);
+      fairyBulbMat.emissive.setHex(BLOOD_MOON_SCENE_PALETTE.fairyBulbEmissive);
+      fairyBulbMat.emissiveIntensity = 2.65;
+      snowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowFlakeColor);
       snowMat.opacity = 0.94;
-      exteriorSnowMat.color.setHex(0xbcc2ec);
-      exteriorSnowMat.emissive.setHex(0x31326e);
-      exteriorSnowMat.emissiveIntensity = 0.24;
+      exteriorSnowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.exteriorSnowColor);
+      exteriorSnowMat.emissive.setHex(BLOOD_MOON_SCENE_PALETTE.exteriorSnowEmissive);
+      exteriorSnowMat.emissiveIntensity = 0.36;
+      wallMat.color.setHex(0xd98084);
+      muralMat.color.setHex(0xd98084);
     } else {
-      warmRoomGlow.color.setHex(0xffb86a);
-      warmRoomGlow.intensity = 2.2;
-      windowMoonFill.color.setHex(0x8cb5ec);
-      baseMoonFillIntensity = 1.25;
-      fairyBulbMat.emissiveIntensity = 2.1;
-      baseCandleIntensity = 1.5;
-      snowMat.opacity = 0.94;
-      exteriorSnowMat.color.setHex(0xcfe0f4);
-      exteriorSnowMat.emissive.setHex(0x28436d);
-      exteriorSnowMat.emissiveIntensity = 0.22;
+      leftCandleGlow.color.setHex(0xffa64a);
+      rightCandleGlow.color.setHex(0xffa94f);
+      candleHaloMat.color.setHex(0xffb347);
+      flameMat.color.setHex(0xffe49c);
+      amberJarMat.emissive.setHex(0xe67b26);
+      creamWaxMat.emissive.setHex(0xff9f40);
+      honeyWaxMat.emissive.setHex(0xf28d2e);
+      fairyHaloMat.color.setHex(0xffc266);
+      fairyBulbMat.color.setHex(0xffd794);
+      fairyBulbMat.emissive.setHex(0xff9d38);
+      snowMat.color.setHex(0xf4f8ff);
+      wallMat.color.setHex(0xd0c6bc);
+      muralMat.color.setHex(0xd0c6bc);
+
+      if (mood === 'daylight') {
+        warmRoomGlow.color.setHex(0xffe6c2);
+        warmRoomGlow.intensity = 1.35;
+        windowMoonFill.color.setHex(0xd8e8fa);
+        baseMoonFillIntensity = 1.8;
+        fairyBulbMat.emissiveIntensity = 1.15;
+        baseCandleIntensity = 0.85;
+        snowMat.opacity = 0.96;
+        exteriorSnowMat.color.setHex(0xedf4fc);
+        exteriorSnowMat.emissive.setHex(0x6e90ba);
+        exteriorSnowMat.emissiveIntensity = 0.28;
+      } else if (mood === 'twilight') {
+        warmRoomGlow.color.setHex(0xffad59);
+        warmRoomGlow.intensity = 2.35;
+        windowMoonFill.color.setHex(0x8d88e8);
+        baseMoonFillIntensity = 1.4;
+        fairyBulbMat.emissiveIntensity = 2.4;
+        baseCandleIntensity = 1.65;
+        snowMat.opacity = 0.94;
+        exteriorSnowMat.color.setHex(0xbcc2ec);
+        exteriorSnowMat.emissive.setHex(0x31326e);
+        exteriorSnowMat.emissiveIntensity = 0.24;
+      } else {
+        warmRoomGlow.color.setHex(0xffb86a);
+        warmRoomGlow.intensity = 2.2;
+        windowMoonFill.color.setHex(0x8cb5ec);
+        baseMoonFillIntensity = 1.25;
+        fairyBulbMat.emissiveIntensity = 2.1;
+        baseCandleIntensity = 1.5;
+        snowMat.opacity = 0.94;
+        exteriorSnowMat.color.setHex(0xcfe0f4);
+        exteriorSnowMat.emissive.setHex(0x28436d);
+        exteriorSnowMat.emissiveIntensity = 0.22;
+      }
     }
     windowMoonFill.intensity = baseMoonFillIntensity * (1 - curtainCloseFactor * 0.78);
   };
 
-  const update = (dt: number, elapsedSec: number) => {
+  const setMood = (mood: RoomLightingMood) => {
+    currentMood = mood;
+    if (mood !== 'twilight') {
+      bloodMoonActive = false;
+    }
+    exteriorDiorama.setMood(mood);
+    rightWindow.setMood(mood);
+    ambientDust.setMood(mood);
+    applyRoomAppearance();
+  };
+
+  const setBloodMoon = (active: boolean) => {
+    bloodMoonActive = active && currentMood === 'twilight';
+    applyRoomAppearance();
+  };
+
+  const update = (dt: number, elapsedSec: number, idleDt?: number) => {
     stepSnowField(snowField, dt, elapsedSec);
     snowPosAttr.needsUpdate = true;
 
     ambientDust.update(dt, elapsedSec);
-    exteriorDiorama.update(elapsedSec, dt);
+    exteriorDiorama.update(elapsedSec, dt, idleDt);
     rightWindow.update(dt, elapsedSec);
 
     // Smooth spring animation whenever curtains are opening or closing
@@ -2006,8 +2082,8 @@ export function createCozyWindowRoom(
 
     if (garlandBulbs.length > 0) {
       const shimmer = 1 + Math.sin(elapsedSec * 2.2) * 0.06;
-      fairyBulbMat.emissiveIntensity =
-        (baseCandleIntensity > 1.0 ? 2.1 : 1.15) * shimmer;
+      const baseBulb = bloodMoonActive && currentMood === 'twilight' ? 2.65 : baseCandleIntensity > 1.0 ? 2.1 : 1.15;
+      fairyBulbMat.emissiveIntensity = baseBulb * shimmer;
     }
   };
 
@@ -2016,8 +2092,11 @@ export function createCozyWindowRoom(
     curtainHitMeshes,
     rightWindowHitProxy: rightWindow.hitProxy,
     owlHitProxy: exteriorDiorama.owlHitProxy,
+    moonHitProxy: exteriorDiorama.moonHitProxy,
     update,
     setMood,
+    setBloodMoon,
+    setMoonHovered: exteriorDiorama.setMoonHovered,
     setPixelRatio: ambientDust.setPixelRatio,
     setCurtainsClosed,
     toggleCurtains,
@@ -2025,6 +2104,12 @@ export function createCozyWindowRoom(
     isCurtainAnimating: () => !curtainSettled,
     getOwlState: exteriorDiorama.getOwlState,
     setOwlHover: exteriorDiorama.setOwlHover,
+    setOwlCameraPosition: exteriorDiorama.setOwlCameraPosition,
+    notifyBookInteraction: exteriorDiorama.notifyBookInteraction,
+    isOwlIdleAttentive: exteriorDiorama.isOwlIdleAttentive,
+    isOwlWingFlapping: exteriorDiorama.isOwlWingFlapping,
+    getOwlWingFlapCount: exteriorDiorama.getOwlWingFlapCount,
+    getOwlWingFlapSource: exteriorDiorama.getOwlWingFlapSource,
     triggerOwlInteraction: exteriorDiorama.triggerOwlInteraction,
     getOwlInteractionCount: exteriorDiorama.getOwlInteractionCount,
     disposables,

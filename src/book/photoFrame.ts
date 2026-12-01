@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import framedCatPortraitUrl from '../assets/images/framed_cat_portrait_1795985498490.jpg';
+import { resolvePublicAssetUrl } from './assetUrl';
 import {
   computeFrameStandSpec,
   FRAME_DESK_PLACEMENT,
@@ -16,10 +17,13 @@ export {
   type FrameStandGeometrySpec,
 };
 
+const BLOOD_MOON_PORTRAIT_URL = resolvePublicAssetUrl('assets/aistudio/image_259d7c81.png');
+
 export interface PhotoFrameRig {
   root: THREE.Group;
   framePivot: THREE.Group;
   hitProxy: THREE.Mesh;
+  setBloodMoon: (active: boolean) => void;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -145,7 +149,7 @@ export function createDeskPhotoFrame(
     }),
   );
 
-  // Portrait texture loaded cleanly from bundled asset
+  // Portrait textures: standard cat portrait + eerie Blood Moon replacement portrait
   const textureLoader = new THREE.TextureLoader();
   const portraitTex = textureLoader.load(framedCatPortraitUrl, () => {
     onTextureReady?.();
@@ -154,10 +158,19 @@ export function createDeskPhotoFrame(
   portraitTex.anisotropy = maxAnisotropy;
   disposables.push(portraitTex);
 
+  const bloodMoonPortraitTex = textureLoader.load(BLOOD_MOON_PORTRAIT_URL, () => {
+    onTextureReady?.();
+  });
+  bloodMoonPortraitTex.colorSpace = THREE.SRGBColorSpace;
+  bloodMoonPortraitTex.anisotropy = maxAnisotropy;
+  disposables.push(bloodMoonPortraitTex);
+
   const portraitMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: portraitTex,
+      emissive: new THREE.Color(0x000000),
+      emissiveIntensity: 0,
       roughness: 0.62,
       metalness: 0.0,
       envMapIntensity: 0.18,
@@ -412,10 +425,26 @@ export function createDeskPhotoFrame(
   hitProxy.name = 'photoFrameHitProxy';
   root.add(hitProxy);
 
+  const setBloodMoon = (active: boolean) => {
+    if (active) {
+      portraitMat.map = bloodMoonPortraitTex;
+      portraitMat.emissive.setHex(0x8a1014);
+      portraitMat.emissiveMap = bloodMoonPortraitTex;
+      portraitMat.emissiveIntensity = 0.55;
+    } else {
+      portraitMat.map = portraitTex;
+      portraitMat.emissive.setHex(0x000000);
+      portraitMat.emissiveMap = null;
+      portraitMat.emissiveIntensity = 0;
+    }
+    portraitMat.needsUpdate = true;
+  };
+
   return {
     root,
     framePivot,
     hitProxy,
+    setBloodMoon,
     disposables,
   };
 }

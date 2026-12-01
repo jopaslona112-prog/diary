@@ -17,6 +17,7 @@ import {
   type WeatherOverlayMode,
 } from './weatherOverlayMath';
 import { createDioramaBirdsRig } from './dioramaBirds';
+import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 
 export type TroyLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -25,6 +26,7 @@ export interface TroyDioramaRig {
   hitProxy: THREE.Mesh;
   update: (elapsedSec: number, dt?: number) => void;
   setMood: (mood: TroyLightingMood) => void;
+  setBloodMoon: (active: boolean) => void;
   setWeather: (mode: WeatherOverlayMode) => void;
   disposables: Array<{ dispose: () => void }>;
 }
@@ -1549,38 +1551,66 @@ export function createTroyDiorama(
   let baseLightIntensity = initialShadowMood.fireLightIntensity;
   let activeMood: TroyLightingMood = 'lamp';
   let activeWeather: WeatherOverlayMode = 'none';
+  let bloodMoonActive = false;
   const targetSkyColor = new THREE.Color(initialSkyTint);
 
   const syncSkyBackdropMood = () => {
+    if (bloodMoonActive && activeMood === 'twilight') {
+      targetSkyColor.setHex(BLOOD_MOON_SCENE_PALETTE.troySkyTint);
+      return;
+    }
     const skyTintHex = WEATHER_MOOD_PALETTES[activeMood].skyBackdropTint[activeWeather];
     targetSkyColor.setHex(skyTintHex);
   };
 
-  const setMood = (mood: TroyLightingMood) => {
-    activeMood = mood;
+  const applyTroyLighting = () => {
+    const mood = activeMood;
+    const isBlood = bloodMoonActive && mood === 'twilight';
     const moodStyle = WARRIOR_SHADOW_MOOD_STYLE[mood];
-    troyKeyShadowLight.color.setHex(moodStyle.spotColorHex);
-    troyKeyShadowLight.intensity = moodStyle.spotIntensity;
     troyKeyShadowLight.position.set(...computeTroyShadowLightOffset(mood, 4.4));
 
-    baseLightIntensity = moodStyle.fireLightIntensity;
-    if (mood === 'daylight') {
-      dioramaLight.color.setHex(0xffcf88);
-      waterMat.color.setHex(0xffffff);
-      skyBackdropMat.emissiveIntensity = 0.66;
-    } else if (mood === 'twilight') {
-      dioramaLight.color.setHex(0xff9536);
-      waterMat.color.setHex(0xb8c4f2);
-      skyBackdropMat.emissiveIntensity = 0.44;
+    if (isBlood) {
+      troyKeyShadowLight.color.setHex(BLOOD_MOON_SCENE_PALETTE.troyLightColor);
+      troyKeyShadowLight.intensity = moodStyle.spotIntensity * 1.18;
+      baseLightIntensity = moodStyle.fireLightIntensity * 1.25;
+      dioramaLight.color.setHex(BLOOD_MOON_SCENE_PALETTE.troyLightColor);
+      waterMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.troyWaterTint);
+      skyBackdropMat.emissiveIntensity = 0.62;
     } else {
-      dioramaLight.color.setHex(0xffa042);
-      waterMat.color.setHex(0xdcebf7);
-      skyBackdropMat.emissiveIntensity = 0.58;
+      troyKeyShadowLight.color.setHex(moodStyle.spotColorHex);
+      troyKeyShadowLight.intensity = moodStyle.spotIntensity;
+      baseLightIntensity = moodStyle.fireLightIntensity;
+      if (mood === 'daylight') {
+        dioramaLight.color.setHex(0xffcf88);
+        waterMat.color.setHex(0xffffff);
+        skyBackdropMat.emissiveIntensity = 0.66;
+      } else if (mood === 'twilight') {
+        dioramaLight.color.setHex(0xff9536);
+        waterMat.color.setHex(0xb8c4f2);
+        skyBackdropMat.emissiveIntensity = 0.44;
+      } else {
+        dioramaLight.color.setHex(0xffa042);
+        waterMat.color.setHex(0xdcebf7);
+        skyBackdropMat.emissiveIntensity = 0.58;
+      }
     }
     dioramaLight.intensity = baseLightIntensity;
     syncSkyBackdropMood();
+  };
+
+  const setMood = (mood: TroyLightingMood) => {
+    activeMood = mood;
+    if (mood !== 'twilight') {
+      bloodMoonActive = false;
+    }
+    applyTroyLighting();
     battleEffects.setMood(mood);
     birdsRig.setMood(mood);
+  };
+
+  const setBloodMoon = (active: boolean) => {
+    bloodMoonActive = active && activeMood === 'twilight';
+    applyTroyLighting();
   };
 
   const setWeather = (mode: WeatherOverlayMode) => {
@@ -1632,6 +1662,7 @@ export function createTroyDiorama(
     hitProxy,
     update,
     setMood,
+    setBloodMoon,
     setWeather,
     disposables,
   };

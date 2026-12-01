@@ -21,6 +21,7 @@ import {
 } from './windowSnowMath';
 import { RIGHT_CURTAIN_LAYOUT } from './curtainMath';
 import { createWindowCurtainAssembly } from './windowCurtains';
+import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 
 export interface RightWindowSharedMaterials {
   wallMat: THREE.MeshStandardMaterial;
@@ -54,6 +55,7 @@ export interface RightWindowRig {
   setCurtainFactor: (closeFactor: number, swayOffset: number) => void;
   update: (dt: number, elapsedSec: number) => void;
   setMood: (mood: RightWindowMood) => void;
+  setBloodMoon: (active: boolean) => void;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -935,6 +937,8 @@ export function createRightSideWindow(
 
   let baseRightFillIntensity = 1.08;
   let currentCloseFactor = 0;
+  let currentMood: RightWindowMood = 'lamp';
+  let bloodMoonActive = false;
 
   const setCurtainFactor = (closeFactor: number, swayOffset: number) => {
     currentCloseFactor = closeFactor;
@@ -942,26 +946,57 @@ export function createRightSideWindow(
     rightWindowFill.intensity = baseRightFillIntensity * (1 - closeFactor * 0.78);
   };
 
-  const setMood = (mood: RightWindowMood) => {
+  const applyRightWindowAppearance = () => {
+    const mood = currentMood;
+    const isBlood = bloodMoonActive && mood === 'twilight';
     const pal = SHARED_EXTERIOR_PALETTE[mood];
-    vistaProcessor.applyMood(mood);
-    snowBankMat.color.setHex(pal.snowBankHex);
-    rightMistMat.color.setHex(pal.mistHex);
-    rightMistMat.opacity = pal.mistOpacity;
-    if (mood === 'daylight') {
-      rightWindowFill.color.setHex(0xdceafa);
-      baseRightFillIntensity = 1.55;
-      rightSnowMat.opacity = 0.92;
-    } else if (mood === 'twilight') {
-      rightWindowFill.color.setHex(0x8884d8);
-      baseRightFillIntensity = 1.15;
-      rightSnowMat.opacity = 0.88;
+
+    if (isBlood) {
+      vistaMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
+      snowBankMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowBankTint);
+      rightMistMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.mistTint);
+      rightMistMat.opacity = BLOOD_MOON_SCENE_PALETTE.mistOpacity;
+      rightSnowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowFlakeColor);
+      rightSnowMat.opacity = 0.90;
+      icicleMat.color.setHex(0xffb0b2);
+      rightWindowFill.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowMoonFill);
+      baseRightFillIntensity = 2.05;
     } else {
-      rightWindowFill.color.setHex(0x8cb5ec);
-      baseRightFillIntensity = 1.08;
-      rightSnowMat.opacity = 0.92;
+      vistaMat.color.setHex(0xffffff);
+      snowBankMat.color.setHex(pal.snowBankHex);
+      rightMistMat.color.setHex(pal.mistHex);
+      rightMistMat.opacity = pal.mistOpacity;
+      rightSnowMat.color.setHex(0xf4f8ff);
+      icicleMat.color.setHex(0xdbe9fb);
+      if (mood === 'daylight') {
+        rightWindowFill.color.setHex(0xdceafa);
+        baseRightFillIntensity = 1.55;
+        rightSnowMat.opacity = 0.92;
+      } else if (mood === 'twilight') {
+        rightWindowFill.color.setHex(0x8884d8);
+        baseRightFillIntensity = 1.15;
+        rightSnowMat.opacity = 0.88;
+      } else {
+        rightWindowFill.color.setHex(0x8cb5ec);
+        baseRightFillIntensity = 1.08;
+        rightSnowMat.opacity = 0.92;
+      }
     }
     rightWindowFill.intensity = baseRightFillIntensity * (1 - currentCloseFactor * 0.78);
+  };
+
+  const setMood = (mood: RightWindowMood) => {
+    currentMood = mood;
+    if (mood !== 'twilight') {
+      bloodMoonActive = false;
+    }
+    vistaProcessor.applyMood(mood);
+    applyRightWindowAppearance();
+  };
+
+  const setBloodMoon = (active: boolean) => {
+    bloodMoonActive = active && currentMood === 'twilight';
+    applyRightWindowAppearance();
   };
 
   const update = (dt: number, elapsedSec: number) => {
@@ -986,6 +1021,7 @@ export function createRightSideWindow(
     setCurtainFactor,
     update,
     setMood,
+    setBloodMoon,
     disposables,
   };
 }

@@ -16,6 +16,32 @@ export const OWL_INTERACTION_DURATIONS: Record<Exclude<OwlInteractionKind, 'none
   'curious-tilt': 1.9,
 };
 
+export type OwlWingFlapSource = 'none' | 'periodic' | 'hover';
+
+export const OWL_WING_FLAP_CONFIG = {
+  /** Initial calm delay (real seconds) after perching before the first periodic wing-flap */
+  initialPeriodicDelaySec: 5.8,
+  /** Base interval (real seconds) between periodic perched wing-flaps */
+  periodicIntervalSec: 11.5,
+  /** Duration of one lifelike 2-beat wing-flap cycle (seconds) */
+  durationSec: 1.55,
+  /** Minimum cooldown (real seconds) between hover-triggered wing-flaps */
+  hoverCooldownSec: 3.2,
+} as const;
+
+export const OWL_IDLE_ATTENTION_CONFIG = {
+  /** Seconds without book interaction before the perched owl gently turns toward the camera */
+  bookIdleThresholdSec: 6.5,
+  /** Smooth ramp duration (seconds) into full camera-gazing & head-sway attentiveness */
+  blendInDurationSec: 2.0,
+  /** Maximum natural owl neck yaw rotation toward the camera (rad) */
+  maxCameraYawRad: 1.08,
+  /** Maximum natural owl head pitch lift/nod toward the camera (rad) */
+  maxCameraPitchRad: 0.42,
+  /** World-space Y offset from streetlamp perch point to the center of the owl's head */
+  headHeightOffset: 0.425,
+} as const;
+
 export interface StreetlampLayout {
   poleBaseX: number;
   poleBaseY: number;
@@ -107,6 +133,34 @@ export interface OwlInteractionState {
   currentGazeYaw: number;
   /** Smoothed live gaze pitch in [-1, 1] */
   currentGazePitch: number;
+  /** Seconds elapsed since the user last interacted with the book */
+  bookIdleSec: number;
+  /** Smoothed 0..1 blend of idle camera-gazing & subtle inquisitive head sway */
+  idleAttentionBlend: number;
+  /** Target local head yaw (rad) facing the current 3D camera position */
+  cameraLookYaw: number;
+  /** Target local head pitch (rad) facing the current 3D camera elevation */
+  cameraLookPitch: number;
+  /** Exponentially damped head yaw (rad) toward the camera */
+  currentCameraYaw: number;
+  /** Exponentially damped head pitch (rad) toward the camera */
+  currentCameraPitch: number;
+  /** True when pointer directly hovers over the owl silhouette */
+  directHovered: boolean;
+  /** Previous tick's directHovered flag for clean hover-entry edge detection */
+  prevDirectHovered: boolean;
+  /** True while a periodic or hover-triggered wing-flap animation is active */
+  wingFlapActive: boolean;
+  /** Source of the active (or most recent) wing-flap ('none' | 'periodic' | 'hover') */
+  wingFlapSource: OwlWingFlapSource;
+  /** Normalized progress 0..1 of the current periodic/hover wing-flap */
+  wingFlapProgress: number;
+  /** Real seconds remaining until the next periodic ambient wing-flap */
+  nextPeriodicFlapInSec: number;
+  /** Remaining real-second cooldown before another hover-entry can trigger a wing-flap */
+  hoverFlapCooldownSec: number;
+  /** Cumulative count of periodic & hover wing-flaps triggered */
+  wingFlapCount: number;
 }
 
 export function createInitialOwlInteractionState(): OwlInteractionState {
@@ -120,6 +174,20 @@ export function createInitialOwlInteractionState(): OwlInteractionState {
     pointerPitch: 0,
     currentGazeYaw: 0,
     currentGazePitch: 0,
+    bookIdleSec: 0,
+    idleAttentionBlend: 0,
+    cameraLookYaw: 0.36,
+    cameraLookPitch: 0.03,
+    currentCameraYaw: 0.36,
+    currentCameraPitch: 0.03,
+    directHovered: false,
+    prevDirectHovered: false,
+    wingFlapActive: false,
+    wingFlapSource: 'none',
+    wingFlapProgress: 0,
+    nextPeriodicFlapInSec: OWL_WING_FLAP_CONFIG.initialPeriodicDelaySec,
+    hoverFlapCooldownSec: 0,
+    wingFlapCount: 0,
   };
 }
 
@@ -138,8 +206,12 @@ export interface TwilightOwlPose {
   wingFlapAngle: number;
   /** Outer hand-wing (elbow/carpal) fold: 0 = extended primary fan, 1 = tucked along flank */
   wingElbowFold: number;
+  /** Secondary phase-lagged carpal/wrist flex during active wingbeats (rad) */
+  wingWristLag: number;
   /** 0..1 interactive majestic wing-display elevation */
   wingSpreadDisplay: number;
+  /** True while a perched periodic or hover-triggered wing-flap is active */
+  wingFlapActive: boolean;
   /** 0..1 fanning of the 5 barred tail rectrices (flared on landing, takeoff, and wing display) */
   tailSpread: number;
   /** Tail pitch angle relative to body (rad) */
@@ -170,6 +242,8 @@ export interface TwilightOwlPose {
   eyeGlowIntensity: number;
   /** Natural eyelid openness (1 = open, 0 = brief blink) */
   eyeOpenFactor: number;
+  /** 0..1 strength of idle camera-gazing & gentle inquisitive head sway */
+  idleAttentionBlend: number;
 }
 
 export const OWL_FLIGHT_CONFIG = {
@@ -240,17 +314,73 @@ export function triggerOwlInteraction(
 }
 
 /**
- * Advances live pointer gaze tracking, hover attentiveness, and active click reaction progress.
+ * Computes natural local head yaw & pitch (in radians) for the perched owl to look directly
+ * toward the given 3D camera world position, compensating for the body's 3/4 perched yaw.
+ */
+export function computeOwlCameraLookAngles(
+  cameraWorldX: number,
+  cameraWorldY: number,
+  cameraWorldZ: number,
+): { yaw: number; pitch: number } {
+  const headX = STREETLAMP_LAYOUT.perchWorldX;
+  const headY = STREETLAMP_LAYOUT.perchWorldY + OWL_IDLE_ATTENTION_CONFIG.headHeightOffset;
+  const headZ = STREETLAMP_LAYOUT.perchWorldZ;
+
+  const dx = cameraWorldX - headX;
+  const dy = cameraWorldY - headY;
+  const dz = cameraWorldZ - headZ;
+  const horizDist = Math.max(1e-4, Math.hypot(dx, dz));
+
+  const worldYaw = Math.atan2(dx, dz);
+  let localYaw = worldYaw - OWL_FLIGHT_CONFIG.perchedYaw;
+  while (localYaw > Math.PI) localYaw -= Math.PI * 2;
+  while (localYaw < -Math.PI) localYaw += Math.PI * 2;
+
+  // Three.js +Z forward right-hand rule: positive X rotation pitches head downward, negative pitches upward
+  const localPitch = -Math.atan2(dy, horizDist);
+
+  return {
+    yaw: clamp(
+      localYaw,
+      -OWL_IDLE_ATTENTION_CONFIG.maxCameraYawRad,
+      OWL_IDLE_ATTENTION_CONFIG.maxCameraYawRad,
+    ),
+    pitch: clamp(
+      localPitch,
+      -OWL_IDLE_ATTENTION_CONFIG.maxCameraPitchRad,
+      OWL_IDLE_ATTENTION_CONFIG.maxCameraPitchRad,
+    ),
+  };
+}
+
+/**
+ * Resets the book inactivity timer whenever the user turns a page, hovers, or interacts with the book.
+ * Existing `idleAttentionBlend` is left untouched so `stepOwlInteractionState` eases it back smoothly.
+ */
+export function resetOwlBookIdle(prev: OwlInteractionState): OwlInteractionState {
+  if (prev.bookIdleSec === 0) return prev;
+  return {
+    ...prev,
+    bookIdleSec: 0,
+  };
+}
+
+/**
+ * Advances live pointer gaze tracking, hover attentiveness, book-inactivity camera attention,
+ * and active click reaction progress.
  */
 export function stepOwlInteractionState(
   prev: OwlInteractionState,
   owlState: TwilightOwlState,
   dt: number,
+  idleDt?: number,
 ): OwlInteractionState {
   const safeDt = clamp(dt, 0, 0.25);
+  const realIdleDt = clamp(idleDt ?? safeDt, 0, 5.0);
   const canAttend = owlState === 'perched';
   const dampFast = 1 - Math.exp(-8.5 * safeDt);
   const dampGaze = 1 - Math.exp(-7.2 * safeDt);
+  const dampCamera = 1 - Math.exp(-3.4 * safeDt);
 
   const targetHover = prev.hovered && canAttend ? 1 : 0;
   const hoverBlend = prev.hoverBlend + (targetHover - prev.hoverBlend) * dampFast;
@@ -259,6 +389,20 @@ export function stepOwlInteractionState(
   const targetPitch = canAttend && prev.hovered ? clamp(prev.pointerPitch, -1, 1) : 0;
   const currentGazeYaw = prev.currentGazeYaw + (targetYaw - prev.currentGazeYaw) * dampGaze;
   const currentGazePitch = prev.currentGazePitch + (targetPitch - prev.currentGazePitch) * dampGaze;
+
+  const bookIdleSec = Math.min(60, prev.bookIdleSec + realIdleDt);
+  const threshold = OWL_IDLE_ATTENTION_CONFIG.bookIdleThresholdSec;
+  const rampEnd = threshold + OWL_IDLE_ATTENTION_CONFIG.blendInDurationSec;
+  const targetIdleAttention = canAttend ? smoothstep(threshold, rampEnd, bookIdleSec) : 0;
+  const idleRate = targetIdleAttention >= prev.idleAttentionBlend ? 2.8 : 5.8;
+  const dampIdle = 1 - Math.exp(-idleRate * safeDt);
+  const idleAttentionBlend =
+    prev.idleAttentionBlend + (targetIdleAttention - prev.idleAttentionBlend) * dampIdle;
+
+  const currentCameraYaw =
+    prev.currentCameraYaw + (prev.cameraLookYaw - prev.currentCameraYaw) * dampCamera;
+  const currentCameraPitch =
+    prev.currentCameraPitch + (prev.cameraLookPitch - prev.currentCameraPitch) * dampCamera;
 
   let activeKind = prev.activeKind;
   let progress = prev.progress;
@@ -275,6 +419,55 @@ export function stepOwlInteractionState(
     }
   }
 
+  // Periodic ambient & direct-hover wing-flap state machine (while perched)
+  let wingFlapActive = prev.wingFlapActive;
+  let wingFlapSource = prev.wingFlapSource;
+  let wingFlapProgress = prev.wingFlapProgress;
+  let nextPeriodicFlapInSec = prev.nextPeriodicFlapInSec;
+  let hoverFlapCooldownSec = Math.max(0, prev.hoverFlapCooldownSec - realIdleDt);
+  let wingFlapCount = prev.wingFlapCount;
+  let prevDirectHovered = prev.directHovered;
+
+  const nextPeriodicInterval = (count: number) =>
+    OWL_WING_FLAP_CONFIG.periodicIntervalSec + ((count % 3) - 1) * 1.6;
+
+  if (!canAttend) {
+    wingFlapActive = false;
+    wingFlapProgress = 0;
+    nextPeriodicFlapInSec = OWL_WING_FLAP_CONFIG.initialPeriodicDelaySec;
+    hoverFlapCooldownSec = 0;
+    prevDirectHovered = false;
+  } else if (activeKind === 'wing-stretch') {
+    // Yield cleanly to dramatic click wing-stretch without overlapping or double-flapping
+    wingFlapActive = false;
+    wingFlapProgress = 0;
+    nextPeriodicFlapInSec = nextPeriodicInterval(wingFlapCount);
+  } else if (wingFlapActive) {
+    wingFlapProgress += safeDt / OWL_WING_FLAP_CONFIG.durationSec;
+    if (wingFlapProgress >= 1) {
+      wingFlapActive = false;
+      wingFlapProgress = 0;
+      nextPeriodicFlapInSec = nextPeriodicInterval(wingFlapCount);
+    }
+  } else {
+    nextPeriodicFlapInSec = Math.max(0, nextPeriodicFlapInSec - realIdleDt);
+    const hoverEntered = prev.directHovered && !prev.prevDirectHovered;
+    if (hoverEntered && hoverFlapCooldownSec <= 0) {
+      wingFlapActive = true;
+      wingFlapSource = 'hover';
+      wingFlapProgress = 0;
+      wingFlapCount += 1;
+      hoverFlapCooldownSec = OWL_WING_FLAP_CONFIG.hoverCooldownSec;
+      nextPeriodicFlapInSec = nextPeriodicInterval(wingFlapCount);
+    } else if (nextPeriodicFlapInSec <= 0) {
+      wingFlapActive = true;
+      wingFlapSource = 'periodic';
+      wingFlapProgress = 0;
+      wingFlapCount += 1;
+      nextPeriodicFlapInSec = nextPeriodicInterval(wingFlapCount);
+    }
+  }
+
   return {
     ...prev,
     activeKind,
@@ -282,6 +475,17 @@ export function stepOwlInteractionState(
     hoverBlend,
     currentGazeYaw,
     currentGazePitch,
+    bookIdleSec,
+    idleAttentionBlend,
+    currentCameraYaw,
+    currentCameraPitch,
+    prevDirectHovered,
+    wingFlapActive,
+    wingFlapSource,
+    wingFlapProgress,
+    nextPeriodicFlapInSec,
+    hoverFlapCooldownSec,
+    wingFlapCount,
   };
 }
 
@@ -366,7 +570,9 @@ export function evaluateTwilightOwlPose(
       wingFold: 0,
       wingFlapAngle: 0,
       wingElbowFold: 0,
+      wingWristLag: 0,
       wingSpreadDisplay: 0,
+      wingFlapActive: false,
       tailSpread: 0,
       tailPitch: -0.34,
       headYaw: 0,
@@ -382,6 +588,7 @@ export function evaluateTwilightOwlPose(
       bodyRuffle: 0,
       eyeGlowIntensity: 0,
       eyeOpenFactor: 1,
+      idleAttentionBlend: 0,
     };
   }
 
@@ -399,7 +606,9 @@ export function evaluateTwilightOwlPose(
     const breathBob = breathWave * 0.006;
 
     // Natural nocturnal owl scan centered facing the viewer (+0.36 counters the 3/4 body angle!)
-    const idleScanWeight = 1 - hover * 0.78;
+    const idleAttention = clamp01(interaction?.idleAttentionBlend ?? 0);
+    const effectiveIdle = idleAttention * (1 - hover * 0.85);
+    const idleScanWeight = (1 - hover * 0.78) * (1 - effectiveIdle * 0.90);
     const saccadePhase = elapsedSec * 0.52;
     const smoothScan =
       Math.sin(saccadePhase) * 0.24 +
@@ -409,25 +618,68 @@ export function evaluateTwilightOwlPose(
     let headPitch = 0.03 + Math.sin(elapsedSec * 0.78 + 0.5) * 0.045 * idleScanWeight - gazePitch;
     let headTilt = Math.sin(elapsedSec * 0.46 + 1.1) * 0.08 * idleScanWeight + gazeYaw * 0.14;
 
-    let bodyPitch = 0.02 + breathWave * 0.012;
+    // When the user hasn't interacted with the book for a while, the perched owl gently
+    // turns its head directly toward the camera with a soft, inquisitive side-to-side sway & bob
+    if (effectiveIdle > 0.001) {
+      const camYaw = interaction?.currentCameraYaw ?? 0.36;
+      const camPitch = interaction?.currentCameraPitch ?? 0.03;
+      const idleYawTarget = camYaw + Math.sin(elapsedSec * 0.82) * 0.05;
+      const idlePitchTarget = camPitch + Math.sin(elapsedSec * 1.65 + 0.4) * 0.055;
+      const idleTiltSway =
+        Math.sin(elapsedSec * 1.15) * 0.21 + Math.sin(elapsedSec * 0.48 + 0.9) * 0.08;
+
+      headYaw = headYaw * (1 - effectiveIdle) + idleYawTarget * effectiveIdle;
+      headPitch = headPitch * (1 - effectiveIdle) + idlePitchTarget * effectiveIdle;
+      headTilt = headTilt * (1 - effectiveIdle) + idleTiltSway * effectiveIdle;
+    }
+
+    let bodyPitch = 0.02 + breathWave * 0.012 + effectiveIdle * 0.018;
     let bodyYOffset = breathBob;
     let wingFold = 1.0;
     let wingElbowFold = 1.0;
+    let wingWristLag = 0;
     let wingFlapAngle = 0;
     let wingSpreadDisplay = 0;
     let tailSpread = 0.08 + hover * 0.06;
     let tailPitch = -0.34;
     let throatInflate = 0.08 + (breathWave * 0.5 + 0.5) * 0.08;
     let beakOpen = 0;
-    let earTuftPerkLeft = hover * 0.24 + Math.sin(elapsedSec * 1.7) * 0.03;
-    let earTuftPerkRight = hover * 0.24 + Math.cos(elapsedSec * 1.9 + 0.6) * 0.03;
+    let earTuftPerkLeft = hover * 0.24 + effectiveIdle * 0.08 + Math.sin(elapsedSec * 1.7) * 0.03;
+    let earTuftPerkRight =
+      hover * 0.24 + effectiveIdle * 0.08 + Math.cos(elapsedSec * 1.9 + 0.6) * 0.03;
     let browFurrow = hover * 0.12;
-    let pupilDilation = 1.04 - hover * 0.14;
+    let pupilDilation = 1.04 - hover * 0.14 - effectiveIdle * 0.06;
     let bodyRuffle = hover * 0.08;
-    let extraGlow = hover * 0.22;
+    let extraGlow = hover * 0.22 + effectiveIdle * 0.11;
 
     const activeKind = interaction?.activeKind ?? 'none';
     const p = clamp01(interaction?.progress ?? 0);
+    const ambientFlapActive = Boolean(interaction?.wingFlapActive && activeKind !== 'wing-stretch');
+
+    // Lively periodic or hover-triggered 2-beat wing-flap with delayed primary wrist whip
+    if (ambientFlapActive && interaction) {
+      const fp = clamp01(interaction.wingFlapProgress);
+      const flapEnv = smoothstep(0.0, 0.16, fp) * (1 - smoothstep(0.76, 1.0, fp));
+      const strength = interaction.wingFlapSource === 'hover' ? 1.0 : 0.86;
+      const strokePhase = clamp01((fp - 0.06) / 0.80) * Math.PI * 4.0;
+      const beatWave = Math.sin(strokePhase);
+      const wristWave = Math.sin(strokePhase - 0.62);
+
+      wingFold = 1 - flapEnv * 0.88 * strength;
+      wingElbowFold = 1 - flapEnv * 0.92 * strength;
+      wingSpreadDisplay = flapEnv * 0.62 * strength;
+      wingFlapAngle = flapEnv * (0.22 + beatWave * 0.54) * strength;
+      wingWristLag = flapEnv * wristWave * 0.34 * strength;
+
+      bodyYOffset += flapEnv * (0.015 + Math.max(0, -beatWave) * 0.014) * strength;
+      bodyPitch -= flapEnv * (0.065 + Math.max(0, beatWave) * 0.03) * strength;
+      tailSpread = Math.max(tailSpread, flapEnv * 0.68 * strength);
+      tailPitch = Math.max(tailPitch, -0.34 + flapEnv * 0.24 * strength);
+      bodyRuffle = Math.max(bodyRuffle, flapEnv * 0.36 * strength);
+      earTuftPerkLeft += flapEnv * 0.22 * strength;
+      earTuftPerkRight += flapEnv * 0.22 * strength;
+      extraGlow += flapEnv * 0.18 * strength;
+    }
 
     if (activeKind === 'hoot') {
       // Classic Eurasian eagle-owl two-syllable deep resonant hoot: "У-ух ... у-хууу"
@@ -457,6 +709,7 @@ export function evaluateTwilightOwlPose(
       wingElbowFold = 1 - openArch * 0.98;
       wingSpreadDisplay = openArch;
       wingFlapAngle = 0.34 * openArch + crestFlutter;
+      wingWristLag = Math.sin(p * Math.PI * 3.0 - 0.55) * 0.18 * openArch;
       tailSpread = Math.max(tailSpread, openArch * 0.95);
       tailPitch = -0.34 + openArch * 0.28;
       bodyYOffset += openArch * 0.024;
@@ -499,7 +752,9 @@ export function evaluateTwilightOwlPose(
       wingFold,
       wingFlapAngle,
       wingElbowFold,
+      wingWristLag,
       wingSpreadDisplay,
+      wingFlapActive: ambientFlapActive,
       tailSpread,
       tailPitch,
       headYaw,
@@ -515,6 +770,7 @@ export function evaluateTwilightOwlPose(
       bodyRuffle,
       eyeGlowIntensity,
       eyeOpenFactor,
+      idleAttentionBlend: effectiveIdle,
     };
   }
 
@@ -573,7 +829,9 @@ export function evaluateTwilightOwlPose(
       wingFold,
       wingFlapAngle,
       wingElbowFold,
+      wingWristLag: Math.sin(elapsedSec * 9.2 - 0.6) * 0.24 * (1 - smoothLand * 0.85),
       wingSpreadDisplay: flareBell * 0.5,
+      wingFlapActive: false,
       tailSpread,
       tailPitch,
       headYaw: 0,
@@ -589,6 +847,7 @@ export function evaluateTwilightOwlPose(
       bodyRuffle: flareBell * 0.22,
       eyeGlowIntensity,
       eyeOpenFactor,
+      idleAttentionBlend: 0,
     };
   }
 
@@ -630,7 +889,9 @@ export function evaluateTwilightOwlPose(
     wingFold,
     wingFlapAngle,
     wingElbowFold,
+    wingWristLag: Math.sin(elapsedSec * 10.2 - 0.6) * 0.26 * launchBlend,
     wingSpreadDisplay: 0,
+    wingFlapActive: false,
     tailSpread,
     tailPitch: -0.16,
     headYaw: 0,
@@ -646,5 +907,6 @@ export function evaluateTwilightOwlPose(
     bodyRuffle: 0,
     eyeGlowIntensity,
     eyeOpenFactor,
+    idleAttentionBlend: 0,
   };
 }

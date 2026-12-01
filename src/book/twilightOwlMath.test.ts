@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import {
   OWL_CAMERA_PRESET,
   OWL_FLIGHT_CONFIG,
+  OWL_IDLE_ATTENTION_CONFIG,
+  OWL_WING_FLAP_CONFIG,
   STREETLAMP_LAYOUT,
+  computeOwlCameraLookAngles,
   createInitialOwlInteractionState,
   evaluateTwilightOwlPose,
+  resetOwlBookIdle,
   stepOwlInteractionState,
   stepTwilightOwlState,
   triggerOwlInteraction,
@@ -166,4 +170,173 @@ test('interactive owl reactions cycle through hoot, wing-stretch, and curious-ti
     inter = stepOwlInteractionState(inter, 'perched', 0.12);
   }
   assert.equal(inter.activeKind, 'none');
+});
+
+test('computeOwlCameraLookAngles aims accurately toward left, right, elevated, and close-up cameras', () => {
+  const [presetX, presetY, presetZ] = OWL_CAMERA_PRESET.pos;
+  const presetAngles = computeOwlCameraLookAngles(presetX, presetY, presetZ);
+  // Preset sits almost dead-ahead in world Z, so local yaw compensates for perchedYaw (-0.42 -> ~+0.36)
+  assert.ok(presetAngles.yaw > 0.25 && presetAngles.yaw < 0.48, `preset yaw=${presetAngles.yaw}`);
+
+  const leftCam = computeOwlCameraLookAngles(-2.2, 4.2, 5.5);
+  const rightCam = computeOwlCameraLookAngles(5.2, 0.5, 2.5);
+  assert.ok(rightCam.yaw > leftCam.yaw + 0.4, 'camera to the right should rotate owl head rightward');
+  assert.ok(leftCam.pitch < 0, 'elevated studio camera should tilt owl head slightly upward');
+  assert.ok(rightCam.pitch > 0, 'lower camera should tilt owl head slightly downward');
+  assert.ok(Math.abs(rightCam.yaw) <= OWL_IDLE_ATTENTION_CONFIG.maxCameraYawRad);
+  assert.ok(Math.abs(leftCam.pitch) <= OWL_IDLE_ATTENTION_CONFIG.maxCameraPitchRad);
+});
+
+test('perched owl turns toward camera with gentle head sway after prolonged book inactivity and resets on book interaction', () => {
+  const perchedFlight: OwlFlightStateData = {
+    state: 'perched',
+    flightProgress: 1,
+    targetTwilight: true,
+  };
+  let inter = createInitialOwlInteractionState();
+  const targetRight = computeOwlCameraLookAngles(5.4, 3.4, 2.8);
+  inter = {
+    ...inter,
+    cameraLookYaw: targetRight.yaw,
+    cameraLookPitch: targetRight.pitch,
+  };
+
+  // Before threshold: idle attention remains inactive
+  for (let i = 0; i < 20; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.2); // 4.0s < 8.0s threshold
+  }
+  assert.equal(inter.idleAttentionBlend, 0);
+
+  // Advance well past bookIdleThresholdSec + blendInDurationSec
+  for (let i = 0; i < 45; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.2); // +9.0s -> 13.0s idle
+  }
+  assert.ok(inter.idleAttentionBlend > 0.9, `expected idleAttentionBlend > 0.9, got ${inter.idleAttentionBlend}`);
+
+  const poseA = evaluateTwilightOwlPose(perchedFlight, 1.4, inter);
+  const poseB = evaluateTwilightOwlPose(perchedFlight, 4.2, inter);
+  assert.ok(poseA.idleAttentionBlend > 0.9);
+  // Owl head should clearly turn right toward the camera
+  assert.ok(
+    Math.abs(poseA.headYaw - targetRight.yaw) < 0.14,
+    `expected headYaw (${poseA.headYaw}) near target camera yaw (${targetRight.yaw})`,
+  );
+  // Gentle inquisitive head tilt sway should oscillate across time
+  assert.ok(
+    Math.abs(poseA.headTilt - poseB.headTilt) > 0.12,
+    `expected gentle head sway between t=1.4 (${poseA.headTilt}) and t=4.2 (${poseB.headTilt})`,
+  );
+
+  // User interacts with the book -> idle timer resets and attention smoothly releases
+  inter = resetOwlBookIdle(inter);
+  assert.equal(inter.bookIdleSec, 0);
+  for (let i = 0; i < 15; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.1);
+  }
+  assert.ok(
+    inter.idleAttentionBlend < 0.1,
+    `expected idleAttentionBlend to ease back near 0 after book interaction, got ${inter.idleAttentionBlend}`,
+  );
+
+  // Low-FPS wall-clock frames (dt clamped at 0.25s, idleDt = 1.8s) still track real elapsed inactivity accurately
+  inter = resetOwlBookIdle(inter);
+  for (let i = 0; i < 6; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.25, 1.8);
+  }
+  assert.ok(inter.bookIdleSec >= 10.5, `expected wall-clock bookIdleSec >= 10.5, got ${inter.bookIdleSec}`);
+  assert.ok(inter.idleAttentionBlend > 0.5, `expected idleAttentionBlend > 0.5, got ${inter.idleAttentionBlend}`);
+});
+
+test('perched owl performs a lifelike 2-beat wing-flap on direct hover entry with cooldown and settles cleanly', () => {
+  const perchedFlight: OwlFlightStateData = {
+    state: 'perched',
+    flightProgress: 1,
+    targetTwilight: true,
+  };
+  let inter = createInitialOwlInteractionState();
+
+  // Before hovering or periodic threshold: wings stay folded snugly
+  inter = stepOwlInteractionState(inter, 'perched', 0.1);
+  assert.equal(inter.wingFlapActive, false);
+  const restPose = evaluateTwilightOwlPose(perchedFlight, 1.0, inter);
+  assert.equal(restPose.wingFold, 1);
+  assert.equal(restPose.wingFlapActive, false);
+
+  // Cursor enters direct hover over the owl -> immediate hover-triggered wing-flap
+  inter = { ...inter, hovered: true, directHovered: true };
+  inter = stepOwlInteractionState(inter, 'perched', 0.1);
+  assert.equal(inter.wingFlapActive, true);
+  assert.equal(inter.wingFlapSource, 'hover');
+  assert.equal(inter.wingFlapCount, 1);
+
+  // Mid-flap should unfold wings wide and sweep wingFlapAngle across upstroke and downstroke
+  let minWingFold = 1;
+  let maxFlapAngle = -Infinity;
+  let minFlapAngle = Infinity;
+  for (let i = 0; i < 14; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.1);
+    const p = evaluateTwilightOwlPose(perchedFlight, 2.0 + i * 0.1, inter);
+    minWingFold = Math.min(minWingFold, p.wingFold);
+    maxFlapAngle = Math.max(maxFlapAngle, p.wingFlapAngle);
+    minFlapAngle = Math.min(minFlapAngle, p.wingFlapAngle);
+  }
+  assert.ok(minWingFold < 0.25, `wings should unfold wide during hover flap, got minWingFold=${minWingFold}`);
+  assert.ok(maxFlapAngle > 0.4, `wings should lift on upstroke, got maxFlapAngle=${maxFlapAngle}`);
+  assert.ok(minFlapAngle < -0.1, `wings should sweep downward on downstroke, got minFlapAngle=${minFlapAngle}`);
+
+  // Complete the wing-flap cycle -> returns cleanly to folded perch
+  for (let i = 0; i < 6; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.1);
+  }
+  assert.equal(inter.wingFlapActive, false);
+
+  // Immediate cursor leave + re-enter during cooldown should NOT spam another flap
+  inter = { ...inter, hovered: false, directHovered: false };
+  inter = stepOwlInteractionState(inter, 'perched', 0.1);
+  inter = { ...inter, hovered: true, directHovered: true };
+  inter = stepOwlInteractionState(inter, 'perched', 0.1);
+  assert.equal(inter.wingFlapActive, false);
+  assert.equal(inter.wingFlapCount, 1);
+
+  // After cooldown expires, leaving & re-entering hover triggers a fresh flap
+  inter = { ...inter, hovered: false, directHovered: false };
+  inter = stepOwlInteractionState(inter, 'perched', 0.2, OWL_WING_FLAP_CONFIG.hoverCooldownSec + 0.5);
+  inter = { ...inter, hovered: true, directHovered: true };
+  inter = stepOwlInteractionState(inter, 'perched', 0.1);
+  assert.equal(inter.wingFlapActive, true);
+  assert.equal(inter.wingFlapSource, 'hover');
+  assert.equal(inter.wingFlapCount, 2);
+});
+
+test('perched owl periodically flaps its wings on its own even without cursor hover', () => {
+  const perchedFlight: OwlFlightStateData = {
+    state: 'perched',
+    flightProgress: 1,
+    targetTwilight: true,
+  };
+  let inter = createInitialOwlInteractionState();
+
+  // Advance past initialPeriodicDelaySec without hovering
+  for (let i = 0; i < 32; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.2); // 6.4s > 5.8s initial delay
+  }
+  assert.equal(inter.wingFlapActive, true);
+  assert.equal(inter.wingFlapSource, 'periodic');
+  assert.equal(inter.wingFlapCount, 1);
+
+  // Advance to mid-flap and verify unfolded wings + fanned tail
+  inter = stepOwlInteractionState(inter, 'perched', 0.2);
+  inter = stepOwlInteractionState(inter, 'perched', 0.2);
+  const midPose = evaluateTwilightOwlPose(perchedFlight, 8.0, inter);
+  assert.equal(midPose.wingFlapActive, true);
+  assert.ok(midPose.wingFold < 0.35, `expected periodic flap to unfold wings, got ${midPose.wingFold}`);
+  assert.ok(midPose.tailSpread > 0.45, `expected tail to fan for balance, got ${midPose.tailSpread}`);
+
+  // Finish first periodic flap -> wings tuck cleanly back to 1.0
+  for (let i = 0; i < 12; i++) {
+    inter = stepOwlInteractionState(inter, 'perched', 0.2);
+  }
+  assert.equal(inter.wingFlapActive, false);
+  const tuckedPose = evaluateTwilightOwlPose(perchedFlight, 11.0, inter);
+  assert.equal(tuckedPose.wingFold, 1);
 });

@@ -7,11 +7,13 @@ import {
   type DustFieldData,
 } from './dustMath';
 import type { RoomLightingMood } from './cozyWindowRoom';
+import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 
 export interface AmbientDustRig {
   points: THREE.Points;
   update: (dt: number, elapsedSec: number) => void;
   setMood: (mood: RoomLightingMood) => void;
+  setBloodMoon: (active: boolean) => void;
   setPixelRatio: (pixelRatio: number) => void;
   disposables: Array<{ dispose: () => void }>;
 }
@@ -256,13 +258,34 @@ export function createAmbientDustMotes(pixelRatio: number = 1, count: number = 1
     material.uniforms.uTime.value = elapsedSec;
   };
 
-  const setMood = (mood: RoomLightingMood) => {
-    const cfg = MOOD_DUST_PALETTE[mood];
-    material.uniforms.uWarmColor.value.setHex(cfg.warmColor);
-    material.uniforms.uAmbientColor.value.setHex(cfg.ambientColor);
-    material.uniforms.uOpacity.value = cfg.opacity;
-    material.uniforms.uBeamBoost.value = cfg.beamBoost;
+  let currentMood: RoomLightingMood = 'lamp';
+  let bloodMoonActive = false;
+
+  const applyDustPalette = () => {
+    const cfg = MOOD_DUST_PALETTE[currentMood];
+    const isBlood = bloodMoonActive && currentMood === 'twilight';
+    material.uniforms.uWarmColor.value.setHex(
+      isBlood ? BLOOD_MOON_SCENE_PALETTE.dustWarmColor : cfg.warmColor,
+    );
+    material.uniforms.uAmbientColor.value.setHex(
+      isBlood ? BLOOD_MOON_SCENE_PALETTE.dustAmbientColor : cfg.ambientColor,
+    );
+    material.uniforms.uOpacity.value = isBlood ? 0.98 : cfg.opacity;
+    material.uniforms.uBeamBoost.value = isBlood ? 1.28 : cfg.beamBoost;
     material.uniforms.uLampPos.value.set(...cfg.lampPos);
+  };
+
+  const setMood = (mood: RoomLightingMood) => {
+    currentMood = mood;
+    if (mood !== 'twilight') {
+      bloodMoonActive = false;
+    }
+    applyDustPalette();
+  };
+
+  const setBloodMoon = (active: boolean) => {
+    bloodMoonActive = active && currentMood === 'twilight';
+    applyDustPalette();
   };
 
   const setPixelRatio = (dpr: number) => {
@@ -273,6 +296,7 @@ export function createAmbientDustMotes(pixelRatio: number = 1, count: number = 1
     points,
     update,
     setMood,
+    setBloodMoon,
     setPixelRatio,
     disposables: [geometry, material],
   };

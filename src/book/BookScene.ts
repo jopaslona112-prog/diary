@@ -51,10 +51,22 @@ import {
   OWL_CAMERA_PRESET,
   STREETLAMP_LAYOUT,
   type OwlInteractionKind,
+  type OwlWingFlapSource,
   type TwilightOwlState,
 } from './twilightOwlMath';
+import {
+  BLOOD_MOON_SCENE_PALETTE,
+  MOON_CAMERA_PRESET,
+  resolveBloodMoonForMood,
+} from './twilightMoonMath';
 
-export type { OwlInteractionKind, TroyAudioProximityState, TwilightOwlState, WeatherOverlayMode };
+export type {
+  OwlInteractionKind,
+  OwlWingFlapSource,
+  TroyAudioProximityState,
+  TwilightOwlState,
+  WeatherOverlayMode,
+};
 import {
   createContactShadowTexture,
   createFaceTexture,
@@ -75,16 +87,20 @@ export type CameraPresetId =
   | 'frame'
   | 'troy'
   | 'window-right'
-  | 'owl';
+  | 'owl'
+  | 'moon';
 export type LightingMoodId = 'lamp' | 'daylight' | 'twilight';
 
 export interface BookSceneCallbacks {
   onSpreadChange: (spread: number, totalLeaves: number) => void;
   onCameraPresetChange?: (preset: CameraPresetId) => void;
   onLightingMoodChange?: (mood: LightingMoodId) => void;
+  onBloodMoonChange?: (active: boolean) => void;
   onCurtainsChange?: (closed: boolean) => void;
   onTroyAudioStateChange?: (state: TroyAudioProximityState) => void;
   onTwilightOwlStateChange?: (state: TwilightOwlState) => void;
+  onOwlIdleAttentionChange?: (attentive: boolean) => void;
+  onOwlWingFlapChange?: (active: boolean, count: number, source: OwlWingFlapSource) => void;
   onOwlInteraction?: (count: number, kind: Exclude<OwlInteractionKind, 'none'>) => void;
   onPageAudioPlay?: (count: number) => void;
   onWebGLContextLost?: (lost: boolean) => void;
@@ -150,6 +166,10 @@ const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; ta
   owl: {
     pos: [...OWL_CAMERA_PRESET.pos],
     target: [...OWL_CAMERA_PRESET.target],
+  },
+  moon: {
+    pos: [...MOON_CAMERA_PRESET.pos],
+    target: [...MOON_CAMERA_PRESET.target],
   },
 };
 
@@ -247,6 +267,9 @@ export class BookScene {
   private readonly camRightVec = new THREE.Vector3();
   private lastTroyAudioState: TroyAudioProximityState = 'silent';
   private lastOwlState: TwilightOwlState = 'away';
+  private lastOwlIdleAttentive = false;
+  private lastOwlWingFlapping = false;
+  private lastOwlWingFlapCount = 0;
 
   private keyLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
@@ -277,6 +300,7 @@ export class BookScene {
   private lastBookOpenFactor = -1;
   private activeCameraPreset: CameraPresetId = 'studio';
   private activeLightingMood: LightingMoodId = 'lamp';
+  private bloodMoonActive = false;
   private userHasOrbited = false;
   private cameraTransitionActive = false;
   private raycaster = new THREE.Raycaster();
@@ -289,6 +313,7 @@ export class BookScene {
   private hoveringCurtain = false;
   private hoveringRightWindow = false;
   private hoveringOwl = false;
+  private hoveringMoon = false;
   private activeTouchPts = new Map<number, TouchPoint2D>();
   private hadMultiTouch = false;
 
@@ -1041,6 +1066,7 @@ export class BookScene {
       prevSpread === this.leaves.length;
 
     this.currentSpread = clamped;
+    this.windowRoomRig?.notifyBookInteraction();
     this.leaves.forEach((leaf, idx) => {
       leaf.targetTurn = computeLeafTargetTurn(idx, clamped);
       leaf.targetHoverLift = 0;
@@ -1130,7 +1156,7 @@ export class BookScene {
 
   public setCameraPreset(preset: CameraPresetId): void {
     this.audio.unlock();
-    if (preset === 'owl') {
+    if (preset === 'owl' || preset === 'moon') {
       if (this.activeLightingMood !== 'twilight') {
         this.setLightingMood('twilight');
         this.callbacks.onLightingMoodChange?.('twilight');
@@ -1149,28 +1175,84 @@ export class BookScene {
     this.requestRender();
   }
 
+  private applyLightingAndBloodMoon(): void {
+    const moodId = this.activeLightingMood;
+    const isBlood = this.bloodMoonActive && moodId === 'twilight';
+
+    if (isBlood) {
+      const p = BLOOD_MOON_SCENE_PALETTE;
+      this.bgColor.setHex(p.bg);
+      this.fog.color.setHex(p.bg);
+      this.fog.density = p.fogDensity;
+
+      this.keyLight.color.setHex(p.keyColor);
+      this.keyLight.intensity = p.keyIntensity;
+      this.keyLight.position.set(p.keyPos[0], p.keyPos[1], p.keyPos[2]);
+
+      this.hemiLight.color.setHex(p.hemiSky);
+      this.hemiLight.groundColor.setHex(p.hemiGround);
+      this.hemiLight.intensity = p.hemiIntensity;
+
+      this.rimLight.color.setHex(p.rimColor);
+      this.rimLight.intensity = p.rimIntensity;
+
+      this.scene.environmentIntensity = 0.22;
+      this.renderer.toneMappingExposure = p.exposure;
+    } else {
+      const mood = LIGHTING_MOODS[moodId];
+      this.bgColor.setHex(mood.bg);
+      this.fog.color.setHex(mood.bg);
+      this.fog.density = mood.fogDensity;
+
+      this.keyLight.color.setHex(mood.keyColor);
+      this.keyLight.intensity = mood.keyIntensity;
+      this.keyLight.position.set(...mood.keyPos);
+
+      this.hemiLight.color.setHex(mood.hemiSky);
+      this.hemiLight.groundColor.setHex(mood.hemiGround);
+      this.hemiLight.intensity = mood.hemiIntensity;
+
+      this.rimLight.color.setHex(mood.rimColor);
+      this.rimLight.intensity = mood.rimIntensity;
+
+      this.scene.environmentIntensity = 1.0;
+      this.renderer.toneMappingExposure = mood.exposure;
+    }
+
+    this.windowRoomRig?.setBloodMoon(isBlood);
+    this.troyRig?.setBloodMoon(isBlood);
+    this.photoFrameRig?.setBloodMoon(isBlood);
+  }
+
+  public setBloodMoon(active: boolean): void {
+    const next = resolveBloodMoonForMood(this.activeLightingMood, active);
+    const changed = next !== this.bloodMoonActive;
+    this.bloodMoonActive = next;
+    this.applyLightingAndBloodMoon();
+    if (changed) {
+      this.callbacks.onBloodMoonChange?.(next);
+    }
+    this.requestRender();
+  }
+
+  public toggleBloodMoon(): boolean {
+    if (this.activeLightingMood !== 'twilight') return false;
+    this.setBloodMoon(!this.bloodMoonActive);
+    this.audio.playBloodMoonToggle(this.bloodMoonActive);
+    return this.bloodMoonActive;
+  }
+
   public setLightingMood(moodId: LightingMoodId): void {
     this.activeLightingMood = moodId;
-    const mood = LIGHTING_MOODS[moodId];
-    this.bgColor.setHex(mood.bg);
-    this.fog.color.setHex(mood.bg);
-    this.fog.density = mood.fogDensity;
-
-    this.keyLight.color.setHex(mood.keyColor);
-    this.keyLight.intensity = mood.keyIntensity;
-    this.keyLight.position.set(...mood.keyPos);
-
-    this.hemiLight.color.setHex(mood.hemiSky);
-    this.hemiLight.groundColor.setHex(mood.hemiGround);
-    this.hemiLight.intensity = mood.hemiIntensity;
-
-    this.rimLight.color.setHex(mood.rimColor);
-    this.rimLight.intensity = mood.rimIntensity;
-
-    this.renderer.toneMappingExposure = mood.exposure;
+    const prevBlood = this.bloodMoonActive;
+    this.bloodMoonActive = resolveBloodMoonForMood(moodId, this.bloodMoonActive);
     this.windowRoomRig?.setMood(moodId);
     this.troyRig?.setMood(moodId);
     this.weatherRig?.setMood(moodId);
+    this.applyLightingAndBloodMoon();
+    if (prevBlood !== this.bloodMoonActive) {
+      this.callbacks.onBloodMoonChange?.(this.bloodMoonActive);
+    }
     this.requestRender();
   }
 
@@ -1401,6 +1483,16 @@ export class BookScene {
         }
         return;
       }
+      // Clicking the twilight Full Moon toggles crimson Blood Moon mode & swaps the desk portrait
+      if (
+        this.windowRoomRig &&
+        !this.windowRoomRig.isCurtainsClosed() &&
+        this.activeLightingMood === 'twilight' &&
+        this.raycaster.intersectObject(this.windowRoomRig.moonHitProxy, false).length > 0
+      ) {
+        this.toggleBloodMoon();
+        return;
+      }
       // Clicking the right winter window glides the camera to frame its courtyard view
       if (
         this.windowRoomRig &&
@@ -1425,6 +1517,8 @@ export class BookScene {
       }
       return;
     }
+
+    this.windowRoomRig?.notifyBookInteraction();
 
     const hitPoint = hits[0].point;
     const localX = hitPoint.x - this.bookRoot.position.x;
@@ -1565,14 +1659,28 @@ export class BookScene {
         if (nearOwl) {
           const pYaw = Math.max(-1, Math.min(1, dxNdc / 0.36));
           const pPitch = Math.max(-1, Math.min(1, dyNdc / 0.32));
-          this.windowRoomRig.setOwlHover(true, pYaw, pPitch);
+          this.windowRoomRig.setOwlHover(true, pYaw, pPitch, overOwl);
         } else {
-          this.windowRoomRig.setOwlHover(false, 0, 0);
+          this.windowRoomRig.setOwlHover(false, 0, 0, false);
         }
       } else {
-        this.windowRoomRig.setOwlHover(false, 0, 0);
+        this.windowRoomRig.setOwlHover(false, 0, 0, false);
       }
     }
+
+    const overMoon = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        !overOwl &&
+        hits.length === 0 &&
+        this.activeLightingMood === 'twilight' &&
+        this.windowRoomRig &&
+        !this.windowRoomRig.isCurtainsClosed() &&
+        this.raycaster.intersectObject(this.windowRoomRig.moonHitProxy, false).length > 0,
+    );
+    this.windowRoomRig?.setMoonHovered(overMoon);
 
     const overRightWindow = Boolean(
       !overPlush &&
@@ -1580,6 +1688,7 @@ export class BookScene {
         !overTroy &&
         !overCurtain &&
         !overOwl &&
+        !overMoon &&
         hits.length === 0 &&
         this.windowRoomRig &&
         this.raycaster.intersectObject(this.windowRoomRig.rightWindowHitProxy, false).length > 0,
@@ -1592,14 +1701,19 @@ export class BookScene {
       overTroy !== this.hoveringTroy ||
       overCurtain !== this.hoveringCurtain ||
       overOwl !== this.hoveringOwl ||
+      overMoon !== this.hoveringMoon ||
       overRightWindow !== this.hoveringRightWindow
     ) {
+      if (nextHovered >= 0 && nextHovered !== this.hoveredLeafIndex) {
+        this.windowRoomRig?.notifyBookInteraction();
+      }
       this.hoveredLeafIndex = nextHovered;
       this.hoveringPlush = overPlush;
       this.hoveringFrame = overFrame;
       this.hoveringTroy = overTroy;
       this.hoveringCurtain = overCurtain;
       this.hoveringOwl = overOwl;
+      this.hoveringMoon = overMoon;
       this.hoveringRightWindow = overRightWindow;
       this.renderer.domElement.style.cursor =
         nextHovered >= 0 ||
@@ -1608,6 +1722,7 @@ export class BookScene {
         overTroy ||
         overCurtain ||
         overOwl ||
+        overMoon ||
         overRightWindow
           ? 'pointer'
           : 'grab';
@@ -1664,7 +1779,7 @@ export class BookScene {
     this.requestRender();
   }
 
-  private stepSimulation(dt: number): boolean {
+  private stepSimulation(dt: number, rawDt: number = dt): boolean {
     let anyActive = false;
     const totalLeaves = this.leaves.length;
     const changedFlags = new Uint8Array(totalLeaves);
@@ -1762,7 +1877,14 @@ export class BookScene {
     // 4. Advance falling snow outside the cozy window, candle shimmer, miniature Troy & weather overlay
     if (this.windowRoomRig || this.troyRig || this.weatherRig) {
       this.elapsedSec += dt;
-      this.windowRoomRig?.update(dt, this.elapsedSec);
+      if (this.windowRoomRig) {
+        this.windowRoomRig.setOwlCameraPosition(
+          this.camera.position.x,
+          this.camera.position.y,
+          this.camera.position.z,
+        );
+        this.windowRoomRig.update(dt, this.elapsedSec, rawDt);
+      }
       this.troyRig?.update(this.elapsedSec, dt);
       this.weatherRig?.update(dt, this.elapsedSec);
       if (this.windowRoomRig) {
@@ -1770,6 +1892,25 @@ export class BookScene {
         if (owlState !== this.lastOwlState) {
           this.lastOwlState = owlState;
           this.callbacks.onTwilightOwlStateChange?.(owlState);
+        }
+        const owlIdleAttentive = this.windowRoomRig.isOwlIdleAttentive();
+        if (owlIdleAttentive !== this.lastOwlIdleAttentive) {
+          this.lastOwlIdleAttentive = owlIdleAttentive;
+          this.callbacks.onOwlIdleAttentionChange?.(owlIdleAttentive);
+        }
+        const owlWingFlapping = this.windowRoomRig.isOwlWingFlapping();
+        const owlWingFlapCount = this.windowRoomRig.getOwlWingFlapCount();
+        if (
+          owlWingFlapping !== this.lastOwlWingFlapping ||
+          owlWingFlapCount !== this.lastOwlWingFlapCount
+        ) {
+          const flapSource = this.windowRoomRig.getOwlWingFlapSource();
+          if (owlWingFlapCount > this.lastOwlWingFlapCount && flapSource === 'hover') {
+            this.audio.playOwlWingFlap();
+          }
+          this.lastOwlWingFlapping = owlWingFlapping;
+          this.lastOwlWingFlapCount = owlWingFlapCount;
+          this.callbacks.onOwlWingFlapChange?.(owlWingFlapping, owlWingFlapCount, flapSource);
         }
       }
       anyActive = true;
@@ -1821,10 +1962,11 @@ export class BookScene {
     this.frameId = requestAnimationFrame((now) => {
       if (this.disposed) return;
       this.renderDirty = false;
-      const dt = this.lastTickTime > 0 ? Math.min((now - this.lastTickTime) / 1000, 0.25) : 1 / 60;
+      const rawDt = this.lastTickTime > 0 ? Math.max(0, (now - this.lastTickTime) / 1000) : 1 / 60;
+      const dt = Math.min(rawDt, 0.25);
       this.lastTickTime = now;
 
-      const stillMoving = this.stepSimulation(dt);
+      const stillMoving = this.stepSimulation(dt, rawDt);
       this.renderer.render(this.scene, this.camera);
 
       const done = () => {

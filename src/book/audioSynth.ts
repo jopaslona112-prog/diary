@@ -360,6 +360,97 @@ export class PaperAudioSynth {
     return true;
   }
 
+  /**
+   * Plays a whisper-soft, muffled double wing-whoosh behind the window glass when hovering over the owl.
+   * Only plays when AudioContext is already unlocked and running so hover never causes autoplay errors.
+   */
+  public playOwlWingFlap(): boolean {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running' || this.coverBuffers.length === 0) {
+      return false;
+    }
+    const activeCtx = this.ctx;
+    const now = activeCtx.currentTime;
+
+    for (const offset of [0.06, 0.52]) {
+      const t0 = now + offset;
+      const dur = 0.30;
+      const src = activeCtx.createBufferSource();
+      src.buffer = this.coverBuffers[this.variationCounter++ % this.coverBuffers.length];
+      src.playbackRate.setValueAtTime(0.68, t0);
+
+      const lp = activeCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(420, t0);
+
+      const gain = activeCtx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.062, t0 + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      src.connect(lp);
+      lp.connect(gain);
+      gain.connect(activeCtx.destination);
+      src.start(t0);
+      src.stop(t0 + dur + 0.02);
+    }
+    return true;
+  }
+
+  /**
+   * Plays a subtle, resonant nocturnal lunar tone when clicking the twilight Moon
+   * to enter or leave Blood Moon mode.
+   */
+  public playBloodMoonToggle(active: boolean): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const triggerTone = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime;
+      const freqs = active ? [110, 164.81, 233.08] : [220, 329.63];
+      const dur = active ? 1.15 : 0.72;
+
+      const lp = activeCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(active ? 540 : 920, now);
+      lp.frequency.exponentialRampToValueAtTime(active ? 220 : 420, now + dur);
+
+      const master = activeCtx.createGain();
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.linearRampToValueAtTime(active ? 0.14 : 0.085, now + 0.08);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      lp.connect(master);
+      master.connect(activeCtx.destination);
+
+      for (let i = 0; i < freqs.length; i++) {
+        const osc = activeCtx.createOscillator();
+        const g = activeCtx.createGain();
+        osc.type = i === 0 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(freqs[i], now);
+        if (active) {
+          osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.955, now + dur);
+        }
+        g.gain.setValueAtTime(i === 0 ? 0.65 : 0.25, now);
+        osc.connect(g);
+        g.connect(lp);
+        osc.start(now);
+        osc.stop(now + dur + 0.04);
+      }
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => triggerTone(ctx))
+        .catch(() => {});
+    } else {
+      triggerTone(ctx);
+    }
+    return true;
+  }
+
   public dispose(): void {
     this.paperBuffers = [];
     this.coverBuffers = [];

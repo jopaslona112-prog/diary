@@ -12,18 +12,35 @@ import { createTwilightOwlRig } from './twilightOwl';
 import {
   STREETLAMP_LAYOUT,
   type OwlInteractionKind,
+  type OwlWingFlapSource,
   type TwilightOwlState,
 } from './twilightOwlMath';
+import { createTwilightMoonRig } from './twilightMoon';
+import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 
 export type ExteriorLightingMood = HarmonizedExteriorMood;
 
 export interface ExteriorDioramaRig {
   group: THREE.Group;
   owlHitProxy: THREE.Mesh;
+  moonHitProxy: THREE.Mesh;
   setMood: (mood: ExteriorLightingMood) => void;
-  update: (elapsedSec: number, dt?: number) => void;
+  setBloodMoon: (active: boolean) => void;
+  setMoonHovered: (hovered: boolean) => void;
+  update: (elapsedSec: number, dt?: number, idleDt?: number) => void;
   getOwlState: () => TwilightOwlState;
-  setOwlHover: (hovered: boolean, pointerYaw?: number, pointerPitch?: number) => void;
+  setOwlHover: (
+    hovered: boolean,
+    pointerYaw?: number,
+    pointerPitch?: number,
+    directHovered?: boolean,
+  ) => void;
+  setOwlCameraPosition: (x: number, y: number, z: number) => void;
+  notifyBookInteraction: () => void;
+  isOwlIdleAttentive: () => boolean;
+  isOwlWingFlapping: () => boolean;
+  getOwlWingFlapCount: () => number;
+  getOwlWingFlapSource: () => OwlWingFlapSource;
   triggerOwlInteraction: () => Exclude<OwlInteractionKind, 'none'> | null;
   getOwlInteractionCount: () => number;
   disposables: Array<{ dispose: () => void }>;
@@ -58,16 +75,29 @@ function paintSkyDomeCanvas(
   w: number,
   h: number,
   mood: ExteriorLightingMood,
+  bloodMoon: boolean = false,
 ): void {
   const pal = SHARED_EXTERIOR_PALETTE[mood];
-  const stops = {
-    zenith: rgbToHexCss(pal.zenith),
-    upper: rgbToHexCss(pal.upper),
-    mid: rgbToHexCss(pal.mid),
-    horizon: rgbToHexCss(pal.horizon),
-    lower: rgbToHexCss(pal.lower),
-    cloud: pal.cloudRgba,
-  };
+  const isBlood = bloodMoon && mood === 'twilight';
+  const stops = isBlood
+    ? {
+        zenith: rgbToHexCss(BLOOD_MOON_SCENE_PALETTE.skyZenith),
+        upper: rgbToHexCss(BLOOD_MOON_SCENE_PALETTE.skyUpper),
+        mid: rgbToHexCss(BLOOD_MOON_SCENE_PALETTE.skyMid),
+        horizon: rgbToHexCss(BLOOD_MOON_SCENE_PALETTE.skyHorizon),
+        lower: rgbToHexCss(BLOOD_MOON_SCENE_PALETTE.skyLower),
+        cloud: BLOOD_MOON_SCENE_PALETTE.skyCloudRgba,
+        cloudFade: 'rgba(180, 26, 34, 0)',
+      }
+    : {
+        zenith: rgbToHexCss(pal.zenith),
+        upper: rgbToHexCss(pal.upper),
+        mid: rgbToHexCss(pal.mid),
+        horizon: rgbToHexCss(pal.horizon),
+        lower: rgbToHexCss(pal.lower),
+        cloud: pal.cloudRgba,
+        cloudFade: 'rgba(138, 174, 224, 0)',
+      };
 
   const grad = ctx.createLinearGradient(0, 0, 0, h);
   grad.addColorStop(0.0, stops.zenith);
@@ -91,7 +121,7 @@ function paintSkyDomeCanvas(
     const cg = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
     cg.addColorStop(0, stops.cloud);
     cg.addColorStop(0.55, stops.cloud);
-    cg.addColorStop(1, 'rgba(138, 174, 224, 0)');
+    cg.addColorStop(1, stops.cloudFade);
     ctx.fillStyle = cg;
     ctx.beginPath();
     ctx.arc(0, 0, rx, 0, Math.PI * 2);
@@ -106,7 +136,9 @@ function paintSkyDomeCanvas(
       const sx = (i * 211 + 31) % w;
       const sy = (i * 71 + 17) % Math.floor(h * 0.42);
       const r = 0.7 + (i % 3) * 0.45;
-      ctx.fillStyle = `rgba(232, 242, 255, ${0.22 + (i % 4) * 0.14})`;
+      ctx.fillStyle = isBlood
+        ? `rgba(255, 178, 178, ${0.26 + (i % 4) * 0.14})`
+        : `rgba(232, 242, 255, ${0.22 + (i % 4) * 0.14})`;
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -846,9 +878,14 @@ export function createExteriorCourtyardDiorama(
   group.add(streetlamp.group);
 
   // Nocturnal twilight owl that flies across the snowy yard to perch on the streetlamp with a glowing eye
-  const twilightOwl = createTwilightOwlRig();
+  const twilightOwl = createTwilightOwlRig(anisotropy);
   group.add(twilightOwl.group);
   disposables.push(...twilightOwl.disposables);
+
+  // Interactive twilight Full Moon rising above the snowy apartment roofline (clickable -> Blood Moon!)
+  const twilightMoon = createTwilightMoonRig(anisotropy);
+  group.add(twilightMoon.group);
+  disposables.push(...twilightMoon.disposables);
 
   // 4b. Continuous lush sculpted 3D under-window snowbank terrace cascading smoothly from directly
   // beneath our exterior window ledge out into the snowy courtyard (completely screens any awkward
@@ -929,18 +966,38 @@ export function createExteriorCourtyardDiorama(
   }
 
   let baseHaloOpacity = 0.72;
+  let currentMood: ExteriorLightingMood = 'lamp';
+  let bloodMoonActive = false;
 
-  const setMood = (mood: ExteriorLightingMood) => {
+  const applyExteriorAppearance = () => {
+    const mood = currentMood;
+    const isBlood = bloodMoonActive && mood === 'twilight';
     const pal = SHARED_EXTERIOR_PALETTE[mood];
     const skyCanvas = skyTex.image as HTMLCanvasElement;
     const sCtx = skyCanvas.getContext('2d');
     if (sCtx) {
-      paintSkyDomeCanvas(sCtx, skyCanvas.width, skyCanvas.height, mood);
+      paintSkyDomeCanvas(sCtx, skyCanvas.width, skyCanvas.height, mood, isBlood);
       skyTex.needsUpdate = true;
     }
-    vistaProcessor.applyMood(mood);
 
-    if (mood === 'daylight') {
+    if (isBlood) {
+      vistaMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
+      groundMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.groundTint);
+      spruceMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.spruceTint);
+      spruceSnowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.spruceSnowTint);
+      snowbankMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowBankTint);
+      outerLowerMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.outerLowerTint);
+      depthMistMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.mistTint);
+      depthMistMat.opacity = BLOOD_MOON_SCENE_PALETTE.mistOpacity;
+      warmWindowHaloMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowBloomTint);
+      warmWindowHaloMat.opacity = 0.56;
+      magentaHaloMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowBloomTint);
+      magentaHaloMat.opacity = 0.68;
+      streetlamp.halo.material.color.setHex(BLOOD_MOON_SCENE_PALETTE.streetlampHaloTint);
+      streetlamp.bulbMat.color.setHex(0xff5246);
+      icicleMat.color.setHex(0xffb0b2);
+      baseHaloOpacity = 0.90;
+    } else if (mood === 'daylight') {
       vistaMat.color.setHex(0xffffff);
       groundMat.color.setHex(0xf6f9fe);
       spruceMat.color.setHex(0xffffff);
@@ -949,8 +1006,13 @@ export function createExteriorCourtyardDiorama(
       outerLowerMat.color.setHex(0xb8c8da);
       depthMistMat.color.setHex(pal.mistHex);
       depthMistMat.opacity = 0.28;
+      warmWindowHaloMat.color.setHex(0xffffff);
       warmWindowHaloMat.opacity = 0.04;
+      magentaHaloMat.color.setHex(0xffffff);
       magentaHaloMat.opacity = 0.08;
+      streetlamp.halo.material.color.setHex(0xffba5c);
+      streetlamp.bulbMat.color.setHex(0xffd588);
+      icicleMat.color.setHex(0xdbe9fb);
       baseHaloOpacity = 0.14;
     } else if (mood === 'twilight') {
       vistaMat.color.setHex(0xffffff);
@@ -961,8 +1023,13 @@ export function createExteriorCourtyardDiorama(
       outerLowerMat.color.setHex(0x5d6496);
       depthMistMat.color.setHex(pal.mistHex);
       depthMistMat.opacity = 0.36;
+      warmWindowHaloMat.color.setHex(0xffffff);
       warmWindowHaloMat.opacity = 0.48;
+      magentaHaloMat.color.setHex(0xffffff);
       magentaHaloMat.opacity = 0.64;
+      streetlamp.halo.material.color.setHex(0xffba5c);
+      streetlamp.bulbMat.color.setHex(0xffd588);
+      icicleMat.color.setHex(0xdbe9fb);
       baseHaloOpacity = 0.80;
     } else {
       vistaMat.color.setHex(0xf8faff);
@@ -973,14 +1040,36 @@ export function createExteriorCourtyardDiorama(
       outerLowerMat.color.setHex(0x6f8bb2);
       depthMistMat.color.setHex(pal.mistHex);
       depthMistMat.opacity = 0.30;
+      warmWindowHaloMat.color.setHex(0xffffff);
       warmWindowHaloMat.opacity = 0.42;
+      magentaHaloMat.color.setHex(0xffffff);
       magentaHaloMat.opacity = 0.58;
+      streetlamp.halo.material.color.setHex(0xffba5c);
+      streetlamp.bulbMat.color.setHex(0xffd588);
+      icicleMat.color.setHex(0xdbe9fb);
       baseHaloOpacity = 0.42;
     }
+
     twilightOwl.setTwilightActive(mood === 'twilight');
+    twilightMoon.setTwilightActive(mood === 'twilight');
+    twilightMoon.setBloodMoon(isBlood);
   };
 
-  const update = (elapsedSec: number, dt: number = 0.016) => {
+  const setMood = (mood: ExteriorLightingMood) => {
+    currentMood = mood;
+    if (mood !== 'twilight') {
+      bloodMoonActive = false;
+    }
+    vistaProcessor.applyMood(mood);
+    applyExteriorAppearance();
+  };
+
+  const setBloodMoon = (active: boolean) => {
+    bloodMoonActive = active && currentMood === 'twilight';
+    applyExteriorAppearance();
+  };
+
+  const update = (elapsedSec: number, dt: number = 0.016, idleDt?: number) => {
     // Subtle winter breeze sway on the 3D midground spruce trees
     leftSpruce.rotation.z = Math.sin(elapsedSec * 0.65) * 0.011;
     rightSpruce.rotation.z = Math.cos(elapsedSec * 0.58 + 1.1) * 0.01;
@@ -998,16 +1087,27 @@ export function createExteriorCourtyardDiorama(
     }
 
     // Advance twilight owl arrival, streetlamp perch & departure flight
-    twilightOwl.update(dt, elapsedSec);
+    twilightOwl.update(dt, elapsedSec, idleDt);
+    // Advance twilight Moon silver/crimson glow, pulse & hover emphasis
+    twilightMoon.update(dt, elapsedSec);
   };
 
   return {
     group,
     owlHitProxy: twilightOwl.hitProxy,
+    moonHitProxy: twilightMoon.hitProxy,
     setMood,
+    setBloodMoon,
+    setMoonHovered: twilightMoon.setHovered,
     update,
     getOwlState: twilightOwl.getState,
     setOwlHover: twilightOwl.setHoverState,
+    setOwlCameraPosition: twilightOwl.setCameraPosition,
+    notifyBookInteraction: twilightOwl.notifyBookInteraction,
+    isOwlIdleAttentive: twilightOwl.isIdleAttentive,
+    isOwlWingFlapping: twilightOwl.isWingFlapping,
+    getOwlWingFlapCount: twilightOwl.getWingFlapCount,
+    getOwlWingFlapSource: twilightOwl.getWingFlapSource,
     triggerOwlInteraction: twilightOwl.triggerInteraction,
     getOwlInteractionCount: twilightOwl.getInteractionCount,
     disposables,
