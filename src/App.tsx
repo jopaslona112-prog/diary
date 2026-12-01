@@ -46,6 +46,8 @@ export default function App() {
   const [owlWingFlapSource, setOwlWingFlapSource] = useState<OwlWingFlapSource>('none');
   const [owlInteractionCount, setOwlInteractionCount] = useState<number>(0);
   const [lastOwlReaction, setLastOwlReaction] = useState<string>('none');
+  const [rightShadeAlive, setRightShadeAlive] = useState<boolean>(false);
+  const [rightShadeClicks, setRightShadeClicks] = useState<number>(0);
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -107,6 +109,10 @@ export default function App() {
       onOwlInteraction: (count, kind) => {
         setOwlInteractionCount(count);
         setLastOwlReaction(kind);
+      },
+      onRightShadeAliveChange: (alive, clicks) => {
+        setRightShadeAlive(alive);
+        setRightShadeClicks(clicks);
       },
       onPageAudioPlay: (count) => {
         setPageAudioCount(count);
@@ -262,6 +268,8 @@ export default function App() {
       data-twilight-stars={String(lightingMood === 'twilight')}
       data-blood-moon={String(bloodMoon)}
       data-right-window-shade={String(lightingMood === 'twilight' && bloodMoon)}
+      data-right-shade-alive={String(rightShadeAlive)}
+      data-right-shade-clicks={rightShadeClicks}
       data-weather={weatherMode}
       data-troy-audio={troyAudioState}
       data-twilight-owl={twilightOwlState}

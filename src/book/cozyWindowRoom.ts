@@ -51,6 +51,11 @@ export interface CozyWindowRoomRig {
   getOwlWingFlapSource: () => OwlWingFlapSource;
   triggerOwlInteraction: () => Exclude<OwlInteractionKind, 'none'> | null;
   getOwlInteractionCount: () => number;
+  isRightBloodShadeActive: () => boolean;
+  isRightBloodShadeAlive: () => boolean;
+  getRightBloodShadeClickCount: () => number;
+  triggerRightBloodShadeAlive: () => { alive: boolean; clickCount: number; isWakeUp: boolean } | null;
+  setRightBloodShadePointer: (hovered: boolean, u?: number, v?: number) => void;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -2115,6 +2120,11 @@ export function createCozyWindowRoom(
     getOwlWingFlapSource: exteriorDiorama.getOwlWingFlapSource,
     triggerOwlInteraction: exteriorDiorama.triggerOwlInteraction,
     getOwlInteractionCount: exteriorDiorama.getOwlInteractionCount,
+    isRightBloodShadeActive: rightWindow.isBloodShadeActive,
+    isRightBloodShadeAlive: rightWindow.isBloodShadeAlive,
+    getRightBloodShadeClickCount: rightWindow.getBloodShadeClickCount,
+    triggerRightBloodShadeAlive: rightWindow.triggerBloodShadeAlive,
+    setRightBloodShadePointer: rightWindow.setBloodShadePointer,
     disposables,
   };
 }

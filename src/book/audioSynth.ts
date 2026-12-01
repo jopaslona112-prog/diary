@@ -451,6 +451,81 @@ export class PaperAudioSynth {
     return true;
   }
 
+  /**
+   * Plays a playful, slightly eerie low velvet cat-purr & delicate music-box chime
+   * when clicking the right-window Blood Moon picture to bring it to life.
+   */
+  public playBloodShadeAlive(isWakeUp: boolean): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const triggerSound = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime;
+      const dur = isWakeUp ? 0.92 : 0.56;
+
+      // 1. Soft low velvet feline purr rumble (28 Hz LFO modulating a warm 108->96 Hz fundamental)
+      const purrOsc = activeCtx.createOscillator();
+      purrOsc.type = 'sawtooth';
+      purrOsc.frequency.setValueAtTime(isWakeUp ? 114 : 126, now);
+      purrOsc.frequency.exponentialRampToValueAtTime(92, now + dur);
+
+      const purrLp = activeCtx.createBiquadFilter();
+      purrLp.type = 'lowpass';
+      purrLp.frequency.setValueAtTime(240, now);
+
+      const purrGain = activeCtx.createGain();
+      purrGain.gain.setValueAtTime(0.0001, now);
+      purrGain.gain.linearRampToValueAtTime(0.068, now + 0.06);
+      purrGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      const lfo = activeCtx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(24, now);
+      const lfoGain = activeCtx.createGain();
+      lfoGain.gain.setValueAtTime(0.028, now);
+      lfo.connect(lfoGain);
+      lfoGain.connect(purrGain.gain);
+
+      purrOsc.connect(purrLp);
+      purrLp.connect(purrGain);
+      purrGain.connect(activeCtx.destination);
+
+      purrOsc.start(now);
+      lfo.start(now);
+      purrOsc.stop(now + dur + 0.04);
+      lfo.stop(now + dur + 0.04);
+
+      // 2. Delicate playful nocturnal music-box chime ("Бу!")
+      const notes = isWakeUp ? [587.33, 698.46, 523.25] : [659.25, 587.33];
+      for (let i = 0; i < notes.length; i++) {
+        const t0 = now + i * 0.095;
+        const chime = activeCtx.createOscillator();
+        chime.type = 'sine';
+        chime.frequency.setValueAtTime(notes[i], t0);
+        const cg = activeCtx.createGain();
+        cg.gain.setValueAtTime(0.0001, t0);
+        cg.gain.linearRampToValueAtTime(0.046, t0 + 0.015);
+        cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.42);
+        chime.connect(cg);
+        cg.connect(activeCtx.destination);
+        chime.start(t0);
+        chime.stop(t0 + 0.45);
+      }
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => triggerSound(ctx))
+        .catch(() => {});
+    } else {
+      triggerSound(ctx);
+    }
+    return true;
+  }
+
   public dispose(): void {
     this.paperBuffers = [];
     this.coverBuffers = [];

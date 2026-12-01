@@ -23,10 +23,15 @@ import { RIGHT_CURTAIN_LAYOUT } from './curtainMath';
 import { createWindowCurtainAssembly } from './windowCurtains';
 import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 import {
+  createInitialRightShadeAliveState,
   evaluateRightShadeGeometry,
   resolveRightWindowBloodShadeTarget,
+  RIGHT_SHADE_FACE_LANDMARKS,
   RIGHT_WINDOW_SHADE_LAYOUT,
+  stepRightShadeAliveState,
   stepRightShadeSpring,
+  triggerRightShadeAliveState,
+  type RightShadeAliveState,
 } from './rightWindowShadeMath';
 
 export interface RightWindowSharedMaterials {
@@ -62,6 +67,11 @@ export interface RightWindowRig {
   update: (dt: number, elapsedSec: number) => void;
   setMood: (mood: RightWindowMood) => void;
   setBloodMoon: (active: boolean) => void;
+  isBloodShadeActive: () => boolean;
+  isBloodShadeAlive: () => boolean;
+  getBloodShadeClickCount: () => number;
+  triggerBloodShadeAlive: () => { alive: boolean; clickCount: number; isWakeUp: boolean } | null;
+  setBloodShadePointer: (hovered: boolean, u?: number, v?: number) => void;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -904,17 +914,195 @@ export function createRightSideWindow(
 
   // 3c. Blood Moon full-window roller shade ("шторка") tucked cleanly inside the top reveal:
   //     unrolls smoothly from top to sill across 100% of the right window opening when red mode activates.
+  //     Clicking the picture brings the red cat portrait to life via custom GLSL facial animation
+  //     (live iris gaze tracking, natural blinks, breathing, head sway, smile, ear twitches, ruby glint)
+  //     while keeping both Russian white text captions 100% crisp and undistorted.
   const bloodShadeTex = trackTex(createBloodMoonRightShadeTexture(anisotropy, onTextureReady));
+  const lm = RIGHT_SHADE_FACE_LANDMARKS;
+  const bloodShadeUniforms = {
+    uMap: { value: bloodShadeTex },
+    uTime: { value: 0 },
+    uAlive: { value: 0 },
+    uBooPulse: { value: 0 },
+    uBlink: { value: 0 },
+    uGaze: { value: new THREE.Vector2(0, 0) },
+    uHeadTilt: { value: 0 },
+    uBreath: { value: 0 },
+    uSmile: { value: 0 },
+    uEarTwitch: { value: new THREE.Vector2(0, 0) },
+    uLeftEye: { value: new THREE.Vector4(lm.leftEye.u, lm.leftEye.v, lm.leftEye.rx, lm.leftEye.ry) },
+    uRightEye: { value: new THREE.Vector4(lm.rightEye.u, lm.rightEye.v, lm.rightEye.rx, lm.rightEye.ry) },
+    uFaceCenter: { value: new THREE.Vector2(lm.faceCenter.u, lm.faceCenter.v) },
+    uMouth: { value: new THREE.Vector4(lm.mouth.u, lm.mouth.v, lm.mouth.rx, lm.mouth.ry) },
+    uLeftEar: { value: new THREE.Vector3(lm.leftEar.u, lm.leftEar.v, lm.leftEar.r) },
+    uRightEar: { value: new THREE.Vector3(lm.rightEar.u, lm.rightEar.v, lm.rightEar.r) },
+  };
+
   const bloodShadeMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xf4e8e8,
-      map: bloodShadeTex,
-      emissive: 0xffffff,
-      emissiveMap: bloodShadeTex,
-      emissiveIntensity: 0.64,
-      roughness: 0.78,
-      metalness: 0.02,
+    new THREE.ShaderMaterial({
+      uniforms: bloodShadeUniforms,
       side: THREE.FrontSide,
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vNormalDir;
+        void main() {
+          vUv = uv;
+          vNormalDir = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uMap;
+        uniform float uTime;
+        uniform float uAlive;
+        uniform float uBooPulse;
+        uniform float uBlink;
+        uniform vec2 uGaze;
+        uniform float uHeadTilt;
+        uniform float uBreath;
+        uniform float uSmile;
+        uniform vec2 uEarTwitch;
+        uniform vec4 uLeftEye;
+        uniform vec4 uRightEye;
+        uniform vec2 uFaceCenter;
+        uniform vec4 uMouth;
+        uniform vec3 uLeftEar;
+        uniform vec3 uRightEar;
+
+        varying vec2 vUv;
+        varying vec3 vNormalDir;
+
+        float isWhiteCaption(vec3 col) {
+          // Artwork is crimson-red (low linear G & B); Russian captions are crisp pure white.
+          return smoothstep(0.16, 0.36, min(col.g, col.b));
+        }
+
+        void main() {
+          vec3 rawCol = texture2D(uMap, vUv).rgb;
+          float rawTextMask = isWhiteCaption(rawCol);
+
+          // Protect top ("Бу! Испугался?") and bottom ("Не бойся, я друг / Я тебя не обижу") bands
+          float topCaptionZone = smoothstep(0.845, 0.885, vUv.y);
+          float bottomCaptionZone = 1.0 - smoothstep(0.320, 0.365, vUv.y);
+          float captionZone = clamp(topCaptionZone + bottomCaptionZone, 0.0, 1.0);
+
+          vec2 p = vUv;
+
+          if (uAlive > 0.001) {
+            // 1. Organic head sway, breathing scale & "Бу!" forward zoom strictly inside caption-safe face band
+            vec2 rel = p - uFaceCenter;
+            float faceRad = length(vec2(rel.x / 0.37, rel.y / 0.27));
+            float faceMask = (1.0 - smoothstep(0.42, 1.06, faceRad)) * (1.0 - captionZone) * uAlive;
+
+            float ang = uHeadTilt * faceMask;
+            float ca = cos(ang);
+            float sa = sin(ang);
+            vec2 rotRel = vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+
+            float zoom = 1.0 - (0.020 * uBreath + 0.058 * uBooPulse) * faceMask;
+            rotRel *= zoom;
+            rotRel.y -= (0.0075 * uBreath + 0.006 * uBooPulse) * faceMask;
+            p = uFaceCenter + rotRel;
+
+            // 2. Asymmetric feline ear-tip flicks (masked away from white caption letters)
+            vec2 leRel = p - uLeftEar.xy;
+            float leMask = (1.0 - smoothstep(0.02, uLeftEar.z, length(leRel))) * (1.0 - rawTextMask) * uAlive;
+            p += vec2(0.015, -0.010) * uEarTwitch.x * leMask;
+
+            vec2 reRel = p - uRightEar.xy;
+            float reMask = (1.0 - smoothstep(0.02, uRightEar.z, length(reRel))) * (1.0 - rawTextMask) * uAlive;
+            p += vec2(-0.015, -0.010) * uEarTwitch.y * reMask;
+
+            // 3. Playful mischievous smile lift at outer mouth corners
+            vec2 mRel = vec2((p.x - uMouth.x) / uMouth.z, (p.y - uMouth.y) / uMouth.w);
+            float cornerBell = exp(-pow(abs(mRel.x) - 0.62, 2.0) * 3.6) * exp(-mRel.y * mRel.y * 3.0);
+            float smileMask = cornerBell * (1.0 - captionZone) * uAlive;
+            p.y -= 0.015 * uSmile * smileMask;
+            p.x -= sign(mRel.x) * 0.009 * uSmile * smileMask;
+          }
+
+          // 4. Live eye iris gaze tracking + velvety feline eyelid blink
+          vec2 sampleUv = p;
+          float totalLidOverlay = 0.0;
+          float totalLashCrease = 0.0;
+          float totalEyeGlint = 0.0;
+
+          if (uAlive > 0.001) {
+            for (int e = 0; e < 2; e++) {
+              vec4 eye = (e == 0) ? uLeftEye : uRightEye;
+              vec2 eRel = vec2((p.x - eye.x) / eye.z, (p.y - eye.y) / eye.w);
+              float eDist = length(eRel);
+              float eyeField = 1.0 - smoothstep(0.76, 1.08, eDist);
+              float irisMask = (1.0 - smoothstep(0.20, 0.88, eDist)) * uAlive;
+
+              // Shift pupil smoothly toward gaze direction (negated UV offset moves features along +gaze)
+              sampleUv -= uGaze * vec2(0.024, 0.014) * irisMask * (1.0 - uBlink * 0.75);
+
+              // Subtle vertical lid pinch as eyelids descend
+              float squash = uBlink * 0.35 * eyeField;
+              sampleUv.y = mix(sampleUv.y, eye.y - eye.w * 0.28, squash);
+
+              // Upper eyelid sweeps downward, lower lid meets it slightly below center
+              float upperEdge = mix(1.12, -0.26, uBlink);
+              float lowerEdge = mix(-1.12, -0.32, uBlink * 0.70);
+              float blinkPresence = smoothstep(0.02, 0.11, uBlink);
+              float upperLid = smoothstep(upperEdge - 0.16, upperEdge + 0.10, eRel.y);
+              float lowerLid = 1.0 - smoothstep(lowerEdge - 0.10, lowerEdge + 0.16, eRel.y);
+              float lidCov = clamp(upperLid + lowerLid, 0.0, 1.0) * eyeField * blinkPresence;
+              totalLidOverlay = max(totalLidOverlay, lidCov);
+
+              // Crisp dark lash line where upper and lower lids meet
+              float creaseLine = exp(-pow((eRel.y - (upperEdge - 0.04)) * 7.5, 2.0)) * eyeField * smoothstep(0.28, 0.75, uBlink);
+              totalLashCrease = max(totalLashCrease, creaseLine);
+
+              // Luminous living ruby-amber specular eye catchlight that follows gaze
+              vec2 glintCenter = vec2(0.18, 0.22) + uGaze * vec2(0.36, 0.26);
+              float gDist = length((eRel - glintCenter) * vec2(2.6, 3.1));
+              float glint = exp(-gDist * gDist * 4.5) * (1.0 - lidCov) * eyeField * uAlive;
+              // Secondary subtle lower-rim crimson iris radiance
+              float irisRing = exp(-pow((eDist - 0.44) * 3.8, 2.0)) * (1.0 - lidCov) * uAlive * (0.22 + 0.45 * uBooPulse);
+              totalEyeGlint += glint * (0.68 + 0.65 * uBooPulse) + irisRing * 0.28;
+            }
+          }
+
+          vec3 col = texture2D(uMap, clamp(sampleUv, 0.002, 0.998)).rgb;
+
+          // Keep captions razor-sharp & unwarped even near edges of ear/smile warps
+          float warpedTextMask = isWhiteCaption(col);
+          float protectMask = max(rawTextMask, captionZone);
+          col = mix(col, rawCol, clamp(protectMask + warpedTextMask * (1.0 - protectMask) * 0.65, 0.0, 1.0));
+
+          // Apply velvety dark-crimson closed eyelids & dark lash crease
+          vec3 eyelidTint = vec3(0.10, 0.012, 0.016) * (0.85 + 0.20 * (1.0 - vUv.y));
+          col = mix(col, eyelidTint, totalLidOverlay * 0.94);
+          col = mix(col, vec3(0.015, 0.002, 0.004), totalLashCrease * 0.92);
+
+          // Add living ruby-amber eye catchlights
+          col += vec3(1.15, 0.42, 0.30) * totalEyeGlint;
+
+          // 5. Shimmering ruby-bead necklace sparkle (strictly outside white caption letters)
+          if (uAlive > 0.001) {
+            float neckBand = smoothstep(0.15, 0.20, vUv.y) * (1.0 - smoothstep(0.28, 0.34, vUv.y));
+            float beadSpec = smoothstep(0.20, 0.42, rawCol.r) * (1.0 - rawTextMask);
+            float shimmerWave =
+              0.5 + 0.5 * sin(vUv.x * 64.0 + uTime * 4.2) * sin(vUv.x * 31.0 - uTime * 2.7 + vUv.y * 24.0);
+            float sparkle = pow(shimmerWave, 4.0) * neckBand * beadSpec * uAlive * (0.55 + 0.75 * uBooPulse);
+            col += vec3(0.95, 0.22, 0.20) * sparkle;
+          }
+
+          // 6. Subtle 3D woven-curtain directional shading + living crimson heartbeat aura on "Бу!" pulse
+          float nShade = 0.88 + 0.14 * clamp(dot(normalize(vNormalDir), normalize(vec3(0.18, 0.24, 0.95))), 0.0, 1.0);
+          float pulseGlow = 1.0 + uBooPulse * 0.18 * (1.0 - captionZone) + uAlive * 0.04 * sin(uTime * 2.4);
+          col *= nShade * pulseGlow;
+
+          // Keep clean text brightness legible without blowing out white letters
+          col = mix(col, rawCol * 0.96, rawTextMask * 0.72);
+
+          gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
     }),
   );
 
@@ -953,19 +1141,28 @@ export function createRightSideWindow(
     winFrame.add(cap);
   }
 
-  // Hanging woven roller-shade fabric with subtle physical bow & dynamic non-stretching unroll UVs
-  const shadeSegX = 16;
-  const shadeSegY = 12;
+  // Hanging woven roller-shade fabric with subtle physical bow, dynamic unroll UVs, and 3D living bulge
+  const shadeSegX = 20;
+  const shadeSegY = 16;
   const shadeGeo = trackGeo(new THREE.PlaneGeometry(shadeW, 1, shadeSegX, shadeSegY));
   const shadePos = shadeGeo.attributes.position as THREE.BufferAttribute;
   const shadeUv = shadeGeo.attributes.uv as THREE.BufferAttribute;
+  const shadeBaseU = new Float32Array(shadePos.count);
   const shadeBaseV = new Float32Array(shadePos.count);
+  const shadeBaseBowZ = new Float32Array(shadePos.count);
+  const shadeFaceBell = new Float32Array(shadePos.count);
   for (let i = 0; i < shadePos.count; i++) {
     const u = shadeUv.getX(i);
     const v = shadeUv.getY(i); // 0 bottom .. 1 top
+    shadeBaseU[i] = u;
     shadeBaseV[i] = v;
     // Ultra-gentle woven curtain tension bow (zero text distortion, subtle 3D light catch)
     const bow = Math.sin(u * Math.PI) * Math.sin(v * Math.PI) * 0.012;
+    shadeBaseBowZ[i] = bow;
+    // Smooth Gaussian bell centered on the cat's face for subtle 3D breathing & "Бу!" lunge bulge
+    const du = (u - lm.faceCenter.u) / 0.29;
+    const dv = (v - lm.faceCenter.v) / 0.24;
+    shadeFaceBell[i] = Math.exp(-(du * du + dv * dv)) * Math.sin(u * Math.PI) * Math.sin(v * Math.PI);
     shadePos.setZ(i, bow);
   }
   shadePos.needsUpdate = true;
@@ -1173,12 +1370,44 @@ export function createRightSideWindow(
   let shadeSettled = true;
   let shadeTargetClosed = false;
 
+  // Interactive living-portrait animation state (activated when clicking the Blood Moon picture)
+  let shadeAliveState: RightShadeAliveState = createInitialRightShadeAliveState();
+  let shadePointerHovered = false;
+  let shadePointerU = 0.51;
+  let shadePointerV = 0.61;
+  let lastAppliedBulge = 0;
+
   const updateRightFillLight = () => {
     const effectiveOcclusion = Math.max(
       bloodMoonActive && currentMood === 'twilight' ? 0 : currentCloseFactor,
       shadeCloseFactor,
     );
     rightWindowFill.intensity = baseRightFillIntensity * (1 - effectiveOcclusion * 0.78);
+  };
+
+  const applyBloodShadeDeformation = (bulge: number) => {
+    if (Math.abs(bulge - lastAppliedBulge) < 0.0004) return;
+    lastAppliedBulge = bulge;
+    for (let i = 0; i < shadeBaseV.length; i++) {
+      shadePos.setZ(i, shadeBaseBowZ[i] + shadeFaceBell[i] * bulge);
+    }
+    shadePos.needsUpdate = true;
+    shadeGeo.computeVertexNormals();
+  };
+
+  const syncBloodShadeUniforms = (elapsedSec: number) => {
+    bloodShadeUniforms.uTime.value = elapsedSec;
+    bloodShadeUniforms.uAlive.value = shadeAliveState.aliveBlend;
+    bloodShadeUniforms.uBooPulse.value = shadeAliveState.booPulse;
+    bloodShadeUniforms.uBlink.value = shadeAliveState.blinkAmount;
+    bloodShadeUniforms.uGaze.value.set(shadeAliveState.gazeX, shadeAliveState.gazeY);
+    bloodShadeUniforms.uHeadTilt.value = shadeAliveState.headTiltRad;
+    bloodShadeUniforms.uBreath.value = shadeAliveState.breathAmount;
+    bloodShadeUniforms.uSmile.value = shadeAliveState.smileAmount;
+    bloodShadeUniforms.uEarTwitch.value.set(
+      shadeAliveState.leftEarTwitch,
+      shadeAliveState.rightEarTwitch,
+    );
   };
 
   const applyBloodShadeVisuals = (factor: number) => {
@@ -1229,6 +1458,13 @@ export function createRightSideWindow(
       shadeSettled = false;
     }
 
+    if (!isBlood && (shadeAliveState.alive || shadeAliveState.clickCount > 0)) {
+      shadeAliveState = createInitialRightShadeAliveState();
+      shadePointerHovered = false;
+      applyBloodShadeDeformation(0);
+      syncBloodShadeUniforms(0);
+    }
+
     if (isBlood) {
       vistaMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
       snowBankMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowBankTint);
@@ -1277,6 +1513,28 @@ export function createRightSideWindow(
     applyRightWindowAppearance();
   };
 
+  const isBloodShadeActive = () => resolveRightWindowBloodShadeTarget(currentMood, bloodMoonActive);
+
+  const triggerBloodShadeAlive = () => {
+    if (!isBloodShadeActive()) return null;
+    const res = triggerRightShadeAliveState(shadeAliveState);
+    shadeAliveState = res.state;
+    syncBloodShadeUniforms(bloodShadeUniforms.uTime.value);
+    return {
+      alive: shadeAliveState.alive,
+      clickCount: shadeAliveState.clickCount,
+      isWakeUp: res.isWakeUp,
+    };
+  };
+
+  const setBloodShadePointer = (hovered: boolean, u?: number, v?: number) => {
+    shadePointerHovered = hovered && isBloodShadeActive();
+    if (hovered && typeof u === 'number' && typeof v === 'number') {
+      shadePointerU = u;
+      shadePointerV = v;
+    }
+  };
+
   const update = (dt: number, elapsedSec: number) => {
     stepSnowField(rightSnowField, dt, elapsedSec);
     snowPosAttr.needsUpdate = true;
@@ -1288,6 +1546,26 @@ export function createRightSideWindow(
       shadeVelocity = next.velocity;
       shadeSettled = next.settled;
       applyBloodShadeVisuals(shadeCloseFactor);
+    }
+
+    const shadeActive = isBloodShadeActive();
+    if (shadeAliveState.alive || shadeAliveState.aliveBlend > 0) {
+      shadeAliveState = stepRightShadeAliveState(
+        shadeAliveState,
+        {
+          shadeActive,
+          hovered: shadePointerHovered,
+          pointerU: shadePointerU,
+          pointerV: shadePointerV,
+        },
+        dt,
+        elapsedSec,
+      );
+      syncBloodShadeUniforms(elapsedSec);
+      const effectiveBulge = shadeAliveState.forwardBulge * Math.min(1, shadeCloseFactor * 1.15);
+      applyBloodShadeDeformation(effectiveBulge);
+    } else if (lastAppliedBulge !== 0) {
+      applyBloodShadeDeformation(0);
     }
 
     for (let i = 0; i < animatedCandles.length; i++) {
@@ -1309,6 +1587,11 @@ export function createRightSideWindow(
     update,
     setMood,
     setBloodMoon,
+    isBloodShadeActive,
+    isBloodShadeAlive: () => shadeAliveState.alive,
+    getBloodShadeClickCount: () => shadeAliveState.clickCount,
+    triggerBloodShadeAlive,
+    setBloodShadePointer,
     disposables,
   };
 }

@@ -102,6 +102,7 @@ export interface BookSceneCallbacks {
   onOwlIdleAttentionChange?: (attentive: boolean) => void;
   onOwlWingFlapChange?: (active: boolean, count: number, source: OwlWingFlapSource) => void;
   onOwlInteraction?: (count: number, kind: Exclude<OwlInteractionKind, 'none'>) => void;
+  onRightShadeAliveChange?: (alive: boolean, clickCount: number) => void;
   onPageAudioPlay?: (count: number) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
@@ -1231,6 +1232,9 @@ export class BookScene {
     this.applyLightingAndBloodMoon();
     if (changed) {
       this.callbacks.onBloodMoonChange?.(next);
+      if (!next) {
+        this.callbacks.onRightShadeAliveChange?.(false, 0);
+      }
     }
     this.requestRender();
   }
@@ -1252,6 +1256,9 @@ export class BookScene {
     this.applyLightingAndBloodMoon();
     if (prevBlood !== this.bloodMoonActive) {
       this.callbacks.onBloodMoonChange?.(this.bloodMoonActive);
+      if (!this.bloodMoonActive) {
+        this.callbacks.onRightShadeAliveChange?.(false, 0);
+      }
     }
     this.requestRender();
   }
@@ -1493,12 +1500,26 @@ export class BookScene {
         this.toggleBloodMoon();
         return;
       }
-      // Clicking the right winter window glides the camera to frame its courtyard view
+      // Clicking the right winter window either brings the Blood Moon picture to life
+      // (with playful "Бу!" lunge, eye tracking & sound) or glides the camera to frame the window.
       if (
         this.windowRoomRig &&
         this.raycaster.intersectObject(this.windowRoomRig.rightWindowHitProxy, false).length > 0
       ) {
-        this.setCameraPreset('window-right');
+        if (this.windowRoomRig.isRightBloodShadeActive()) {
+          const res = this.windowRoomRig.triggerRightBloodShadeAlive();
+          if (res) {
+            this.audio.playBloodShadeAlive(res.isWakeUp);
+            this.callbacks.onRightShadeAliveChange?.(res.alive, res.clickCount);
+          }
+          if (this.activeCameraPreset !== 'window-right') {
+            this.setCameraPreset('window-right');
+          } else {
+            this.requestRender();
+          }
+        } else {
+          this.setCameraPreset('window-right');
+        }
       }
       return;
     }
@@ -1682,17 +1703,29 @@ export class BookScene {
     );
     this.windowRoomRig?.setMoonHovered(overMoon);
 
-    const overRightWindow = Boolean(
+    const rightWindowHits =
       !overPlush &&
-        !overFrame &&
-        !overTroy &&
-        !overCurtain &&
-        !overOwl &&
-        !overMoon &&
-        hits.length === 0 &&
-        this.windowRoomRig &&
-        this.raycaster.intersectObject(this.windowRoomRig.rightWindowHitProxy, false).length > 0,
-    );
+      !overFrame &&
+      !overTroy &&
+      !overCurtain &&
+      !overOwl &&
+      !overMoon &&
+      hits.length === 0 &&
+      this.windowRoomRig
+        ? this.raycaster.intersectObject(this.windowRoomRig.rightWindowHitProxy, false)
+        : [];
+    const overRightWindow = rightWindowHits.length > 0;
+    if (this.windowRoomRig) {
+      if (overRightWindow && this.windowRoomRig.isRightBloodShadeActive() && rightWindowHits[0].uv) {
+        this.windowRoomRig.setRightBloodShadePointer(
+          true,
+          rightWindowHits[0].uv.x,
+          rightWindowHits[0].uv.y,
+        );
+      } else {
+        this.windowRoomRig.setRightBloodShadePointer(false);
+      }
+    }
 
     if (
       nextHovered !== this.hoveredLeafIndex ||
