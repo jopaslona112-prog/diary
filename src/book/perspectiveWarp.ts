@@ -233,3 +233,164 @@ export function sharpenRgbaPixels(
   }
 }
 
+/**
+ * Composites a higher-resolution close-up photograph over an already-warped full-spread
+ * page buffer using projective homography (`quad` maps destination page corners [0..1]^2
+ * into the close-up photo's normalized coordinates, which may extend outside [0..1]).
+ * Applies automatic exposure/white-balance matching over the overlap and smooth cosine
+ * edge feathering so detail transitions seamlessly with zero visible seam.
+ */
+export function compositeQuadOverlay(
+  srcPixels: Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  quad: SourceQuad,
+  dstPixels: Uint8ClampedArray,
+  dstW: number,
+  dstH: number,
+  featherPx: number = 48,
+  marginPx: number = 8,
+): void {
+  if (srcW < 4 || srcH < 4 || dstW < 2 || dstH < 2) return;
+
+  const H = computeUnitSquareToQuadHomography(quad, srcW - 1, srcH - 1);
+  const invW = 1 / Math.max(1, dstW - 1);
+  const invH = 1 / Math.max(1, dstH - 1);
+  const du0 = H[0] * invW;
+  const du1 = H[3] * invW;
+  const du2 = H[6] * invW;
+
+  const minX = marginPx;
+  const maxX = srcW - 1 - marginPx;
+  const minY = marginPx;
+  const maxY = srcH - 1 - marginPx;
+  const safeFeather = Math.max(1, featherPx);
+
+  // Pass 1: estimate per-channel exposure gain between close-up and base spread across interior overlap
+  let sumDstR = 0;
+  let sumDstG = 0;
+  let sumDstB = 0;
+  let sumSrcR = 0;
+  let sumSrcG = 0;
+  let sumSrcB = 0;
+  let sampleCount = 0;
+
+  for (let dy = 0; dy < dstH; dy += 4) {
+    const v = dy * invH;
+    let hx = H[1] * v + H[2];
+    let hy = H[4] * v + H[5];
+    let hw = H[7] * v + H[8];
+    const rowOff = dy * dstW * 4;
+    for (let dx = 0; dx < dstW; dx += 4) {
+      if (Math.abs(hw) > 1e-6) {
+        const invHw = 1 / hw;
+        const sx = hx * invHw;
+        const sy = hy * invHw;
+        const edgeDist = Math.min(sx - minX, maxX - sx, sy - minY, maxY - sy);
+        if (edgeDist >= safeFeather * 0.5) {
+          const x0 = sx | 0;
+          const y0 = sy | 0;
+          const sIdx = (y0 * srcW + x0) * 4;
+          const dIdx = rowOff + dx * 4;
+          sumSrcR += srcPixels[sIdx];
+          sumSrcG += srcPixels[sIdx + 1];
+          sumSrcB += srcPixels[sIdx + 2];
+          sumDstR += dstPixels[dIdx];
+          sumDstG += dstPixels[dIdx + 1];
+          sumDstB += dstPixels[dIdx + 2];
+          sampleCount++;
+        }
+      }
+      hx += du0 * 4;
+      hy += du1 * 4;
+      hw += du2 * 4;
+    }
+  }
+
+  const clampGain = (g: number) => Math.max(0.76, Math.min(1.32, g));
+  const gainR = sampleCount > 32 && sumSrcR > 1 ? clampGain(sumDstR / sumSrcR) : 1;
+  const gainG = sampleCount > 32 && sumSrcG > 1 ? clampGain(sumDstG / sumSrcG) : 1;
+  const gainB = sampleCount > 32 && sumSrcB > 1 ? clampGain(sumDstB / sumSrcB) : 1;
+
+  // Pass 2: bilinearly sample close-up & blend smoothly over base page
+  const maxSx = srcW - 1;
+  const maxSy = srcH - 1;
+
+  for (let dy = 0; dy < dstH; dy++) {
+    const v = dy * invH;
+    let hx = H[1] * v + H[2];
+    let hy = H[4] * v + H[5];
+    let hw = H[7] * v + H[8];
+    let outIdx = dy * dstW * 4;
+
+    for (let dx = 0; dx < dstW; dx++) {
+      if (Math.abs(hw) > 1e-6) {
+        const invHw = 1 / hw;
+        const sx = hx * invHw;
+        const sy = hy * invHw;
+
+        if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+          const edgeDist = Math.min(sx - minX, maxX - sx, sy - minY, maxY - sy);
+          const t = edgeDist >= safeFeather ? 1 : edgeDist / safeFeather;
+          // Smoothstep cosine feather for invisible seam transition
+          const alpha = t >= 1 ? 1 : t * t * (3 - 2 * t);
+
+          const x0 = sx | 0;
+          const y0 = sy | 0;
+          const x1 = x0 < maxSx ? x0 + 1 : maxSx;
+          const y1 = y0 < maxSy ? y0 + 1 : maxSy;
+          const fx = sx - x0;
+          const fy = sy - y0;
+          const ifx = 1 - fx;
+          const ify = 1 - fy;
+
+          const w00 = ifx * ify;
+          const w10 = fx * ify;
+          const w01 = ifx * fy;
+          const w11 = fx * fy;
+
+          const i00 = (y0 * srcW + x0) * 4;
+          const i10 = (y0 * srcW + x1) * 4;
+          const i01 = (y1 * srcW + x0) * 4;
+          const i11 = (y1 * srcW + x1) * 4;
+
+          let sr =
+            (srcPixels[i00] * w00 +
+              srcPixels[i10] * w10 +
+              srcPixels[i01] * w01 +
+              srcPixels[i11] * w11) *
+            gainR;
+          let sg =
+            (srcPixels[i00 + 1] * w00 +
+              srcPixels[i10 + 1] * w10 +
+              srcPixels[i01 + 1] * w01 +
+              srcPixels[i11 + 1] * w11) *
+            gainG;
+          let sb =
+            (srcPixels[i00 + 2] * w00 +
+              srcPixels[i10 + 2] * w10 +
+              srcPixels[i01 + 2] * w01 +
+              srcPixels[i11 + 2] * w11) *
+            gainB;
+
+          if (sr > 255) sr = 255;
+          if (sg > 255) sg = 255;
+          if (sb > 255) sb = 255;
+
+          const invA = 1 - alpha;
+          dstPixels[outIdx] = dstPixels[outIdx] * invA + sr * alpha;
+          dstPixels[outIdx + 1] = dstPixels[outIdx + 1] * invA + sg * alpha;
+          dstPixels[outIdx + 2] = dstPixels[outIdx + 2] * invA + sb * alpha;
+          dstPixels[outIdx + 3] = 255;
+        }
+      }
+
+      outIdx += 4;
+      hx += du0;
+      hy += du1;
+      hw += du2;
+    }
+  }
+}
+
+

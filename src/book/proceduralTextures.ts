@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { PageFaceSpec } from './bookData';
 import { wrapTextParagraphs } from './customContent';
-import { sharpenRgbaPixels, warpQuadPixels } from './perspectiveWarp';
+import { compositeQuadOverlay, sharpenRgbaPixels, warpQuadPixels } from './perspectiveWarp';
 import { computeAdaptiveCollageFrame, computeFullPagePlacement } from './photoLayout';
 
 const PAGE_CANVAS_W = 1024;
@@ -702,7 +702,10 @@ export function createFaceTexture(
     ctx.fillText('Кинодневник и музыкальные коллажи · 2026', PAGE_CANVAS_W * 0.52, 218);
 
     // Entries styled like handwritten journal index with yellow highlighter accents
-    let y = 296;
+    const compactIndex = spec.entries.length > 5;
+    const rowStep = compactIndex ? 132 : 150;
+    const dividerOffset = compactIndex ? 50 : 58;
+    let y = compactIndex ? 286 : 296;
     for (const entry of spec.entries) {
       ctx.fillStyle = 'rgba(234, 206, 78, 0.54)';
       ctx.fillRect(108, y - 34, 64, 44);
@@ -712,12 +715,14 @@ export function createFaceTexture(
       ctx.font = '700 32px "Cormorant Garamond", Georgia, serif';
       ctx.fillText(entry.num, 122, y);
 
-      ctx.font = '600 38px "Cormorant Garamond", Georgia, serif';
+      ctx.font = compactIndex
+        ? '600 35px "Cormorant Garamond", Georgia, serif'
+        : '600 38px "Cormorant Garamond", Georgia, serif';
       ctx.fillText(entry.title, 198, y);
 
       ctx.fillStyle = '#5f5247';
-      ctx.font = '400 24px "Manrope", sans-serif';
-      ctx.fillText(entry.subtitle, 198, y + 36);
+      ctx.font = '400 23px "Manrope", sans-serif';
+      ctx.fillText(entry.subtitle, 198, y + 34);
 
       ctx.textAlign = 'right';
       ctx.fillStyle = '#7b6b5d';
@@ -728,11 +733,11 @@ export function createFaceTexture(
       ctx.strokeStyle = 'rgba(72, 58, 46, 0.16)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(108, y + 58);
-      ctx.lineTo(PAGE_CANVAS_W - 88, y + 58);
+      ctx.moveTo(108, y + dividerOffset);
+      ctx.lineTo(PAGE_CANVAS_W - 88, y + dividerOffset);
       ctx.stroke();
 
-      y += 150;
+      y += rowStep;
     }
 
     // Bottom hint
@@ -760,33 +765,85 @@ export function createFaceTexture(
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       if (spec.sourceQuad) {
-        // Exact projective homography unwarp: turns an angled spread photo into a razor-sharp full-bleed page
-        const srcCanvas = document.createElement('canvas');
-        srcCanvas.width = img.naturalWidth;
-        srcCanvas.height = img.naturalHeight;
-        const srcCtx = srcCanvas.getContext('2d')!;
-        srcCtx.drawImage(img, 0, 0);
-        const srcData = srcCtx.getImageData(0, 0, img.naturalWidth, img.naturalHeight).data;
-        const dstImageData = ctx.createImageData(PAGE_CANVAS_W, PAGE_CANVAS_H);
-        warpQuadPixels(
-          srcData,
-          img.naturalWidth,
-          img.naturalHeight,
-          spec.sourceQuad,
-          dstImageData.data,
-          PAGE_CANVAS_W,
-          PAGE_CANVAS_H,
-        );
-        sharpenRgbaPixels(dstImageData.data, PAGE_CANVAS_W, PAGE_CANVAS_H, 0.44);
-        ctx.putImageData(dstImageData, 0, 0);
+        const quad = spec.sourceQuad;
+        const overlaySpec = spec.detailOverlay;
 
-        drawSpineShadow(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, spec.spineSide, 0.32);
-        ctx.strokeStyle = 'rgba(26, 18, 12, 0.14)';
-        ctx.lineWidth = 6;
-        ctx.strokeRect(3, 3, PAGE_CANVAS_W - 6, PAGE_CANVAS_H - 6);
+        const commitWarpedBuffer = (pixels: Uint8ClampedArray, sharpenAmount: number) => {
+          const dstImageData = ctx.createImageData(PAGE_CANVAS_W, PAGE_CANVAS_H);
+          dstImageData.data.set(pixels);
+          sharpenRgbaPixels(dstImageData.data, PAGE_CANVAS_W, PAGE_CANVAS_H, sharpenAmount);
+          ctx.putImageData(dstImageData, 0, 0);
 
-        texture.needsUpdate = true;
-        onTextureUpdated();
+          drawSpineShadow(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, spec.spineSide, 0.32);
+          ctx.strokeStyle = 'rgba(26, 18, 12, 0.14)';
+          ctx.lineWidth = 6;
+          ctx.strokeRect(3, 3, PAGE_CANVAS_W - 6, PAGE_CANVAS_H - 6);
+
+          texture.needsUpdate = true;
+          onTextureUpdated();
+        };
+
+        const runWarp = (detailImg?: HTMLImageElement | null) => {
+          const srcCanvas = document.createElement('canvas');
+          srcCanvas.width = img.naturalWidth;
+          srcCanvas.height = img.naturalHeight;
+          const srcCtx = srcCanvas.getContext('2d')!;
+          srcCtx.drawImage(img, 0, 0);
+          const srcData = srcCtx.getImageData(0, 0, img.naturalWidth, img.naturalHeight).data;
+
+          const basePixels = new Uint8ClampedArray(PAGE_CANVAS_W * PAGE_CANVAS_H * 4);
+          warpQuadPixels(
+            srcData,
+            img.naturalWidth,
+            img.naturalHeight,
+            quad,
+            basePixels,
+            PAGE_CANVAS_W,
+            PAGE_CANVAS_H,
+          );
+
+          if (overlaySpec && detailImg && detailImg.naturalWidth > 0 && detailImg.naturalHeight > 0) {
+            const dCanvas = document.createElement('canvas');
+            dCanvas.width = detailImg.naturalWidth;
+            dCanvas.height = detailImg.naturalHeight;
+            const dCtx = dCanvas.getContext('2d')!;
+            dCtx.drawImage(detailImg, 0, 0);
+            const detailData = dCtx.getImageData(
+              0,
+              0,
+              detailImg.naturalWidth,
+              detailImg.naturalHeight,
+            ).data;
+
+            compositeQuadOverlay(
+              detailData,
+              detailImg.naturalWidth,
+              detailImg.naturalHeight,
+              overlaySpec.sourceQuad,
+              basePixels,
+              PAGE_CANVAS_W,
+              PAGE_CANVAS_H,
+              overlaySpec.featherPx ?? 52,
+            );
+            commitWarpedBuffer(basePixels, 0.36);
+          } else {
+            commitWarpedBuffer(basePixels, 0.44);
+          }
+        };
+
+        if (overlaySpec) {
+          const detailImg = new Image();
+          detailImg.crossOrigin = 'anonymous';
+          detailImg.onload = () => {
+            window.setTimeout(() => runWarp(detailImg), 16);
+          };
+          detailImg.onerror = () => {
+            window.setTimeout(() => runWarp(null), 16);
+          };
+          detailImg.src = overlaySpec.imageUrl;
+        } else {
+          window.setTimeout(() => runWarp(null), 16);
+        }
         return;
       }
 

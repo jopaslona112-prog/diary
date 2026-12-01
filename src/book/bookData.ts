@@ -33,6 +33,11 @@ export type PageFaceSpec =
       spineSide: 'left' | 'right';
       photoAdjust?: PhotoAdjust;
       sourceQuad?: SourceQuad;
+      detailOverlay?: {
+        imageUrl: string;
+        sourceQuad: SourceQuad;
+        featherPx?: number;
+      };
     }
   | {
       kind: 'photo-collage';
@@ -118,6 +123,12 @@ export const INITIAL_LEAVES: BookLeafSpec[] = [
         },
         {
           num: '05',
+          title: 'Через все многоточия · Я и ты',
+          subtitle: 'Звёздный рассвет темноты · Коллаж',
+          date: '2026',
+        },
+        {
+          num: '06',
           title: 'Заметки и новые страницы',
           subtitle: 'Место для ваших фото, цитат и оценок',
           date: 'Открыто',
@@ -209,6 +220,54 @@ export const INITIAL_LEAVES: BookLeafSpec[] = [
       },
     },
     back: {
+      kind: 'photo-full',
+      imageUrl: resolvePublicAssetUrl('assets/aistudio/IMG_20261201_220028_614_b51fb40c.jpg'),
+      caption: '«Знай через звёздный рассвет темноты»',
+      spineSide: 'right',
+      sourceQuad: {
+        topLeft: { x: 0.112, y: 0.032 },
+        topRight: { x: 0.501, y: 0.118 },
+        bottomRight: { x: 0.502, y: 0.891 },
+        bottomLeft: { x: 0.05, y: 0.913 },
+      },
+      detailOverlay: {
+        imageUrl: resolvePublicAssetUrl('assets/aistudio/IMG_20261201_220029_101_bb2eb4b7.jpg'),
+        sourceQuad: {
+          topLeft: { x: 1.1223, y: -0.1787 },
+          topRight: { x: 1.3618, y: 0.5621 },
+          bottomRight: { x: 0.0902, y: 1.0621 },
+          bottomLeft: { x: -0.4498, y: 0.2791 },
+        },
+        featherPx: 54,
+      },
+    },
+  },
+  {
+    id: 'leaf-5',
+    isCover: false,
+    front: {
+      kind: 'photo-full',
+      imageUrl: resolvePublicAssetUrl('assets/aistudio/IMG_20261201_220028_614_b51fb40c.jpg'),
+      caption: '«Через все многоточия · Я и ты»',
+      spineSide: 'left',
+      sourceQuad: {
+        topLeft: { x: 0.501, y: 0.118 },
+        topRight: { x: 0.847, y: 0.11 },
+        bottomRight: { x: 0.937, y: 0.876 },
+        bottomLeft: { x: 0.502, y: 0.891 },
+      },
+      detailOverlay: {
+        imageUrl: resolvePublicAssetUrl('assets/aistudio/IMG_20261201_220028_661_2e9904ed.jpg'),
+        sourceQuad: {
+          topLeft: { x: 0.3374, y: 0.1066 },
+          topRight: { x: 0.9925, y: 0.2504 },
+          bottomRight: { x: 0.8482, y: 1.0546 },
+          bottomLeft: { x: -0.0172, y: 0.9043 },
+        },
+        featherPx: 54,
+      },
+    },
+    back: {
       kind: 'custom-note',
       title: 'Страница для новых историй',
       subtitle: 'Личный дневник впечатлений · 2026',
@@ -280,18 +339,25 @@ export function buildSpreadMetas(leaves: BookLeafSpec[]): SpreadMeta[] {
         title: '«Как Борис Виан»',
         subtitle: 'Ярче тысячи огней сияет пятый океан',
       });
-    } else if (s === 5 && leaves[s]?.isCover) {
+    } else if (s === 5) {
       metas.push({
         spreadIndex: 5,
+        shortLabel: 'Я и ты',
+        title: '«Через все многоточия · Я и ты»',
+        subtitle: 'Звёздный рассвет темноты · Коллаж',
+      });
+    } else if (s === 6 && leaves[s]?.isCover) {
+      metas.push({
+        spreadIndex: 6,
         shortLabel: 'Заметки',
         title: 'Свободная страница и заметки',
         subtitle: 'Место для продолжения дневника',
       });
-    } else if (s === 5) {
+    } else if (s === 6) {
       const rightLeaf = leaves[s];
       const rightName = rightLeaf?.customLabel || 'Новая страница';
       metas.push({
-        spreadIndex: 5,
+        spreadIndex: 6,
         shortLabel: rightName.slice(0, 14),
         title: `Заметки · ${rightName}`,
         subtitle: 'Добавленная страница в артбуке',

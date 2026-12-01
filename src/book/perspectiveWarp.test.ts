@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyHomography,
+  compositeQuadOverlay,
   computeUnitSquareToQuadHomography,
   sharpenRgbaPixels,
   warpQuadPixels,
@@ -106,4 +107,48 @@ test('sharpenRgbaPixels leaves flat colors unchanged and boosts local edge contr
   assert.equal(edge[centerIdx], 220);
   assert.equal(edge[centerIdx + 3], 255);
 });
+
+test('compositeQuadOverlay blends covered region seamlessly while preserving uncovered base pixels', () => {
+  const dstW = 20;
+  const dstH = 20;
+  const dst = new Uint8ClampedArray(dstW * dstH * 4);
+  for (let i = 0; i < dst.length; i += 4) {
+    dst[i] = 40;
+    dst[i + 1] = 80;
+    dst[i + 2] = 120;
+    dst[i + 3] = 255;
+  }
+
+  const srcW = 20;
+  const srcH = 20;
+  const src = new Uint8ClampedArray(srcW * srcH * 4);
+  for (let i = 0; i < src.length; i += 4) {
+    src[i] = 200;
+    src[i + 1] = 180;
+    src[i + 2] = 160;
+    src[i + 3] = 255;
+  }
+
+  // Quad maps destination x in [0.5..1.0] into src x in [0..1.0], leaving left half uncovered
+  const partialQuad: SourceQuad = {
+    topLeft: { x: -1.0, y: 0.0 },
+    topRight: { x: 1.0, y: 0.0 },
+    bottomRight: { x: 1.0, y: 1.0 },
+    bottomLeft: { x: -1.0, y: 1.0 },
+  };
+
+  compositeQuadOverlay(src, srcW, srcH, partialQuad, dst, dstW, dstH, 2, 1);
+
+  // Uncovered left edge pixel remains untouched base color
+  const leftIdx = (10 * dstW + 2) * 4;
+  assert.equal(dst[leftIdx], 40);
+  assert.equal(dst[leftIdx + 1], 80);
+  assert.equal(dst[leftIdx + 2], 120);
+
+  // Covered interior pixel on the right is updated from overlay
+  const rightIdx = (10 * dstW + 15) * 4;
+  assert.ok(dst[rightIdx] > 100, 'covered pixel adopts overlay detail');
+  assert.equal(dst[rightIdx + 3], 255);
+});
+
 
