@@ -10,6 +10,18 @@ export class PaperAudioSynth {
     return this.enabled;
   }
 
+  public unlock(): AudioContext | null {
+    return this.ensureContext();
+  }
+
+  public getContext(): AudioContext | null {
+    if (!this.enabled) return null;
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
   private ensureContext(): AudioContext | null {
     if (!this.enabled || typeof window === 'undefined') return null;
     if (!this.ctx) {

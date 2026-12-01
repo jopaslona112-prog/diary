@@ -8,13 +8,16 @@ import {
   type HarmonizedExteriorMood,
 } from './windowHarmonyMath';
 import { EXTERIOR_LEDGE_LAYOUT, evaluateUnderWindowSnowBankY } from './windowSnowMath';
+import { createTwilightOwlRig } from './twilightOwl';
+import { STREETLAMP_LAYOUT, type TwilightOwlState } from './twilightOwlMath';
 
 export type ExteriorLightingMood = HarmonizedExteriorMood;
 
 export interface ExteriorDioramaRig {
   group: THREE.Group;
   setMood: (mood: ExteriorLightingMood) => void;
-  update: (elapsedSec: number) => void;
+  update: (elapsedSec: number, dt?: number) => void;
+  getOwlState: () => TwilightOwlState;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -815,17 +818,27 @@ export function createExteriorCourtyardDiorama(
   cornerSpruce.position.set(10.65, groundY - 0.08, -4.65);
   group.add(cornerSpruce);
 
-  // 3D Russian Courtyard Streetlamp (Фонарь) standing in the snowy yard casting golden light
+  // 3D Russian Courtyard Streetlamp (Фонарь) standing in the snowy yard casting golden light,
+  // framed cleanly through the panoramic window so the twilight owl's perch is unmistakably visible
   const streetlamp = create3DCourtyardStreetlamp(
-    3.55,
+    STREETLAMP_LAYOUT.poleHeight,
     ironPoleMat,
     spruceSnowMat,
     warmBloomTex,
     trackGeo,
     trackMat,
   );
-  streetlamp.group.position.set(windowRightX + 0.86, groundY - 0.04, -5.35);
+  streetlamp.group.position.set(
+    STREETLAMP_LAYOUT.poleBaseX,
+    STREETLAMP_LAYOUT.poleBaseY,
+    STREETLAMP_LAYOUT.poleBaseZ,
+  );
   group.add(streetlamp.group);
+
+  // Nocturnal twilight owl that flies across the snowy yard to perch on the streetlamp with a glowing eye
+  const twilightOwl = createTwilightOwlRig();
+  group.add(twilightOwl.group);
+  disposables.push(...twilightOwl.disposables);
 
   // 4b. Continuous lush sculpted 3D under-window snowbank terrace cascading smoothly from directly
   // beneath our exterior window ledge out into the snowy courtyard (completely screens any awkward
@@ -954,9 +967,10 @@ export function createExteriorCourtyardDiorama(
       magentaHaloMat.opacity = 0.58;
       baseHaloOpacity = 0.72;
     }
+    twilightOwl.setTwilightActive(mood === 'twilight');
   };
 
-  const update = (elapsedSec: number) => {
+  const update = (elapsedSec: number, dt: number = 0.016) => {
     // Subtle winter breeze sway on the 3D midground spruce trees
     leftSpruce.rotation.z = Math.sin(elapsedSec * 0.65) * 0.011;
     rightSpruce.rotation.z = Math.cos(elapsedSec * 0.58 + 1.1) * 0.01;
@@ -972,12 +986,16 @@ export function createExteriorCourtyardDiorama(
       const shimmer = 1 + Math.sin(elapsedSec * 1.9) * 0.04;
       windowBlooms[2].scale.set(1.25 * shimmer, 1.25 * shimmer, 1);
     }
+
+    // Advance twilight owl arrival, streetlamp perch & departure flight
+    twilightOwl.update(dt, elapsedSec);
   };
 
   return {
     group,
     setMood,
     update,
+    getOwlState: twilightOwl.getState,
     disposables,
   };
 }

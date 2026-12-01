@@ -78,6 +78,16 @@ export const EXTENDED_DESK_METRICS: ExtendedDeskMetrics = (() => {
   };
 })();
 
+export interface DioramaSkyEnclosure {
+  frameHalfW: number;
+  frameHalfD: number;
+  floorY: number;
+  skyTopY: number;
+  cloudBaseY: number;
+  precipInsetX: number;
+  precipInsetZ: number;
+}
+
 /**
  * Placement of the handcrafted Battle of Troy miniature diorama on the newly extended
  * left wing of the walnut desk — nestled cozily beside the left wall, cleanly separated
@@ -92,8 +102,22 @@ export const TROY_DIORAMA_PLACEMENT: TroyDioramaPlacement = {
   seaLevelY: 0.095,
   horseLocalPos: { x: -0.22, z: -0.14, rotationY: 0.34 },
   gateLocalPos: { x: -0.78, z: -0.22 },
-  cameraPos: [-3.68, 2.18, 2.86],
-  cameraTarget: [-5.44, 0.22, 0.22],
+  cameraPos: [-4.52, 2.04, 3.58],
+  cameraTarget: [-5.42, 0.68, 0.12],
+};
+
+/**
+ * Architectural sky boundary dimensions for the open-front museum diorama frame above Troy,
+ * creating dedicated sky headroom for painted horizon backdrops, drifting clouds, and localized weather.
+ */
+export const DIORAMA_SKY_ENCLOSURE: DioramaSkyEnclosure = {
+  frameHalfW: TROY_DIORAMA_PLACEMENT.width * 0.5 + 0.032,
+  frameHalfD: TROY_DIORAMA_PLACEMENT.depth * 0.5 + 0.032,
+  floorY: TROY_DIORAMA_PLACEMENT.baseHeight,
+  skyTopY: 1.66,
+  cloudBaseY: 1.34,
+  precipInsetX: 0.16,
+  precipInsetZ: 0.16,
 };
 
 function clamp01(v: number): number {

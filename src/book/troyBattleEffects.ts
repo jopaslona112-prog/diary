@@ -18,6 +18,11 @@ import {
   createSculptedWarriorLibrary,
   type SculptedFighterRig,
 } from './troySculptedModels';
+import {
+  WARRIOR_SHADOW_MOOD_STYLE,
+  evaluateWarriorProjectedShadow,
+  type BookShadowMood,
+} from './troyWarriorShadowMath';
 
 export interface TroyBattleEffectsRig {
   group: THREE.Group;
@@ -77,6 +82,13 @@ const _arrowUp = new THREE.Vector3(0, 1, 0);
 const _sparkDir = new THREE.Vector3();
 const _sparkDummy = new THREE.Object3D();
 const _sparkColor = new THREE.Color();
+const _shadowNormal = new THREE.Vector3();
+const _shadowTiltQuat = new THREE.Quaternion();
+const _shadowYawQuat = new THREE.Quaternion();
+const _shadowQuat = new THREE.Quaternion();
+const _shadowPos = new THREE.Vector3();
+const _shadowScale = new THREE.Vector3();
+const _shadowMatrix = new THREE.Matrix4();
 
 /**
  * Generates a soft billowing cloud puff sprite texture (used for battlefield smoke & dust haze).
@@ -163,6 +175,62 @@ function createScorchDecalTexture(): THREE.CanvasTexture {
   grad.addColorStop(1.0, 'rgba(68, 42, 24, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Generates a soft-penumbra directional cast shadow texture for a miniature Greek/Trojan warrior:
+ * - Dense boot-contact ambient occlusion at y=0.18*H (maps to local z=-0.32, directly beneath the boots)
+ * - Tapered humanoid torso, Aspis shield bulge & Corinthian helmet crest cast silhouette extending
+ *   along canvas +Y (local +Z, directly away from the active book-spread key light).
+ */
+function createWarriorCastShadowTexture(): THREE.CanvasTexture {
+  const w = 128;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const drawSoftEllipse = (
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    innerAlpha: number,
+    midAlpha: number,
+  ) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(rx, ry);
+    const grad = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1);
+    grad.addColorStop(0.0, `rgba(255, 255, 255, ${innerAlpha})`);
+    grad.addColorStop(0.55, `rgba(255, 255, 255, ${midAlpha})`);
+    grad.addColorStop(0.84, `rgba(255, 255, 255, ${midAlpha * 0.34})`);
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  // 1. Crisp grounded stance boot-contact AO right beneath the warrior's wide lunge feet (y = 0.18*H)
+  drawSoftEllipse(w * 0.50, h * 0.18, w * 0.36, h * 0.10, 0.98, 0.78);
+  // 2. Athletic lunge legs & pleated leather war-skirt shadow bridge
+  drawSoftEllipse(w * 0.44, h * 0.28, w * 0.16, h * 0.12, 0.82, 0.56);
+  drawSoftEllipse(w * 0.56, h * 0.30, w * 0.16, h * 0.12, 0.82, 0.56);
+  // 3. Broad bronze cuirass torso + domed hoplite Aspis shield silhouette lobe
+  drawSoftEllipse(w * 0.50, h * 0.48, w * 0.34, h * 0.19, 0.84, 0.58);
+  drawSoftEllipse(w * 0.32, h * 0.48, w * 0.22, h * 0.16, 0.72, 0.46);
+  // 4. Corinthian bronze helmet & curved horsehair crest cast shadow
+  drawSoftEllipse(w * 0.51, h * 0.69, w * 0.23, h * 0.13, 0.70, 0.44);
+  // 5. Diagonal spear/sword cast shadow shaft tapering softly into atmospheric penumbra
+  drawSoftEllipse(w * 0.60, h * 0.82, w * 0.14, h * 0.13, 0.46, 0.22);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -279,6 +347,33 @@ export function createTroyBattleEffects(params: {
     group.add(rig.root);
     animatedFighters.push(rig);
   }
+
+  // === 1b. DYNAMIC TERRAIN-CONFORMING CAST SHADOWS FOR ALL 27 MINIATURE WARRIORS (1 INSTANCED DRAW CALL) ===
+  const warriorShadowTex = trackTex(createWarriorCastShadowTexture());
+  const warriorShadowGeo = trackGeo(new THREE.PlaneGeometry(1, 1));
+  warriorShadowGeo.rotateX(-Math.PI / 2);
+  const initialShadowStyle = WARRIOR_SHADOW_MOOD_STYLE.lamp;
+  const warriorShadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: initialShadowStyle.colorHex,
+      map: warriorShadowTex,
+      transparent: true,
+      opacity: initialShadowStyle.opacity,
+      depthWrite: false,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
+  const warriorShadowMesh = new THREE.InstancedMesh(
+    warriorShadowGeo,
+    warriorShadowMat,
+    animatedFighters.length,
+  );
+  warriorShadowMesh.renderOrder = 1;
+  warriorShadowMesh.frustumCulled = false;
+  group.add(warriorShadowMesh);
 
   // === 2. 3D BATTLE-SPARK PARTICLE ENGINE (GPU POINTS + VELOCITY-ALIGNED STREAKS + IMPACT FLASHES) ===
   const sparkTex = trackTex(createSparkStarTexture());
@@ -438,16 +533,22 @@ export function createTroyBattleEffects(params: {
     const b1 = new THREE.Mesh(beamGeo, charredWoodMat);
     b1.position.set(0.0, 0.016, 0.01);
     b1.rotation.set(0.14, 0.35, 0.22);
+    b1.castShadow = true;
+    b1.receiveShadow = true;
     wg.add(b1);
 
     const b2 = new THREE.Mesh(beamGeo, params.darkTimberMat);
     b2.position.set(-0.02, 0.024, -0.015);
     b2.rotation.set(-0.18, -0.75, -0.28);
+    b2.castShadow = true;
+    b2.receiveShadow = true;
     wg.add(b2);
 
     const wheel = new THREE.Mesh(brokenWheelGeo, charredWoodMat);
     wheel.rotation.x = Math.PI / 2 + 0.16;
     wheel.position.set(0.05, 0.014, -0.03);
+    wheel.castShadow = true;
+    wheel.receiveShadow = true;
     wg.add(wheel);
 
     // Glowing ember coal core + flickering battle flame + warm glow halo
@@ -500,6 +601,8 @@ export function createTroyBattleEffects(params: {
     );
     sh.position.set(sx, sy, sz);
     sh.rotation.set(0.12, rot, 0.08);
+    sh.castShadow = true;
+    sh.receiveShadow = true;
     group.add(sh);
   }
 
@@ -642,8 +745,56 @@ export function createTroyBattleEffects(params: {
 
   let dustBaseOpacity = 0.24;
   let smokeOpacityMult = 1.0;
+  let currentMood: BookShadowMood = 'lamp';
+  let lastElapsedSec = 0.35;
+
+  const updateWarriorShadows = (elapsedSec: number) => {
+    for (let i = 0; i < animatedFighters.length; i++) {
+      const f = animatedFighters[i];
+      const kin = evaluateMeleeDuelKinematics(
+        elapsedSec,
+        f.spec.duelPhase,
+        f.spec.duelTurn,
+        f.spec.weapon,
+      );
+      const liveX = f.baseX + f.fwdX * kin.lungeForward;
+      const liveZ = f.baseZ + f.fwdZ * kin.lungeForward;
+
+      const s = evaluateWarriorProjectedShadow(
+        {
+          mood: currentMood,
+          x: liveX,
+          z: liveZ,
+          surfaceY: f.spec.role === 'defender' ? f.baseY + 0.002 : undefined,
+          scale: f.spec.scale,
+          bobY: kin.bobY,
+          torsoLean: kin.torsoLean,
+          weaponSwing: kin.weaponSwing,
+          isRampartDefender: f.spec.role === 'defender',
+          weapon: f.spec.weapon,
+        },
+        width,
+        depth,
+      );
+
+      _shadowPos.set(s.x, s.y, s.z);
+      _shadowNormal.set(s.normalX, s.normalY, s.normalZ);
+      _shadowYawQuat.setFromAxisAngle(_arrowUp, s.yaw);
+      _shadowTiltQuat.setFromUnitVectors(_arrowUp, _shadowNormal);
+      _shadowQuat.copy(_shadowTiltQuat).multiply(_shadowYawQuat);
+      _shadowScale.set(s.widthScale, 1, s.lengthScale);
+      _shadowMatrix.compose(_shadowPos, _shadowQuat, _shadowScale);
+      warriorShadowMesh.setMatrixAt(i, _shadowMatrix);
+    }
+    warriorShadowMesh.instanceMatrix.needsUpdate = true;
+  };
 
   const setMood = (mood: 'lamp' | 'daylight' | 'twilight') => {
+    currentMood = mood;
+    const shadowStyle = WARRIOR_SHADOW_MOOD_STYLE[mood];
+    warriorShadowMat.color.setHex(shadowStyle.colorHex);
+    warriorShadowMat.opacity = shadowStyle.opacity;
+
     if (mood === 'daylight') {
       dustBaseOpacity = 0.28;
       smokeOpacityMult = 0.85;
@@ -663,10 +814,12 @@ export function createTroyBattleEffects(params: {
       sparkPointsMat.opacity = 0.98;
       streakMat.opacity = 0.94;
     }
+    updateWarriorShadows(lastElapsedSec);
   };
 
   const update = (elapsedSec: number) => {
-    // 1. Animate all 27 sculpted miniature human fighters (melee lunges, slashes, shield blocks, bow draws)
+    lastElapsedSec = elapsedSec;
+    // 1. Animate all 27 sculpted miniature human fighters + live terrain-conforming cast shadows
     for (let i = 0; i < animatedFighters.length; i++) {
       const f = animatedFighters[i];
       const kin = evaluateMeleeDuelKinematics(
@@ -676,11 +829,10 @@ export function createTroyBattleEffects(params: {
         f.spec.weapon,
       );
 
-      f.root.position.set(
-        f.baseX + f.fwdX * kin.lungeForward,
-        f.baseY + kin.bobY,
-        f.baseZ + f.fwdZ * kin.lungeForward,
-      );
+      const liveX = f.baseX + f.fwdX * kin.lungeForward;
+      const liveZ = f.baseZ + f.fwdZ * kin.lungeForward;
+
+      f.root.position.set(liveX, f.baseY + kin.bobY, liveZ);
       f.upperBody.rotation.x = kin.torsoLean;
       f.upperBody.rotation.y = kin.torsoTwist;
       f.weaponArm.rotation.x = kin.weaponPitch;
@@ -691,7 +843,33 @@ export function createTroyBattleEffects(params: {
       if (f.cape) {
         f.cape.rotation.x = 0.26 + Math.max(0, kin.lungeForward * 9) + Math.sin(elapsedSec * 4.8 + f.spec.duelPhase) * 0.12;
       }
+
+      const s = evaluateWarriorProjectedShadow(
+        {
+          mood: currentMood,
+          x: liveX,
+          z: liveZ,
+          surfaceY: f.spec.role === 'defender' ? f.baseY + 0.002 : undefined,
+          scale: f.spec.scale,
+          bobY: kin.bobY,
+          torsoLean: kin.torsoLean,
+          weaponSwing: kin.weaponSwing,
+          isRampartDefender: f.spec.role === 'defender',
+          weapon: f.spec.weapon,
+        },
+        width,
+        depth,
+      );
+      _shadowPos.set(s.x, s.y, s.z);
+      _shadowNormal.set(s.normalX, s.normalY, s.normalZ);
+      _shadowYawQuat.setFromAxisAngle(_arrowUp, s.yaw);
+      _shadowTiltQuat.setFromUnitVectors(_arrowUp, _shadowNormal);
+      _shadowQuat.copy(_shadowTiltQuat).multiply(_shadowYawQuat);
+      _shadowScale.set(s.widthScale, 1, s.lengthScale);
+      _shadowMatrix.compose(_shadowPos, _shadowQuat, _shadowScale);
+      warriorShadowMesh.setMatrixAt(i, _shadowMatrix);
     }
+    warriorShadowMesh.instanceMatrix.needsUpdate = true;
 
     // 2. 3D Battle-Spark Particle Engine: GPU Points + velocity-aligned molten-steel streaks + impact flashes
     for (let i = 0; i < clashFlashes.length; i++) {

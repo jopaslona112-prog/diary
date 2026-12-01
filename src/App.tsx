@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookScene, type CameraPresetId, type LightingMoodId } from './book/BookScene';
+import {
+  BookScene,
+  type CameraPresetId,
+  type LightingMoodId,
+  type TroyAudioProximityState,
+  type TwilightOwlState,
+  type WeatherOverlayMode,
+} from './book/BookScene';
 import { buildSpreadMetas, INITIAL_LEAVES, type BookLeafSpec } from './book/bookData';
 import { isPortraitMobileViewport } from './book/bookMath';
+import { cycleWeatherOverlayMode } from './book/weatherOverlayMath';
 import {
   deleteSavedCustomLeaf,
   loadSavedCustomLeaves,
@@ -24,8 +32,11 @@ export default function App() {
       : 'studio',
   );
   const [lightingMood, setLightingMood] = useState<LightingMoodId>('lamp');
+  const [weatherMode, setWeatherMode] = useState<WeatherOverlayMode>('none');
   const [curtainsClosed, setCurtainsClosed] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [troyAudioState, setTroyAudioState] = useState<TroyAudioProximityState>('silent');
+  const [twilightOwlState, setTwilightOwlState] = useState<TwilightOwlState>('away');
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -63,6 +74,12 @@ export default function App() {
       },
       onCurtainsChange: (closed) => {
         setCurtainsClosed(closed);
+      },
+      onTroyAudioStateChange: (state) => {
+        setTroyAudioState(state);
+      },
+      onTwilightOwlStateChange: (state) => {
+        setTwilightOwlState(state);
       },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
@@ -110,6 +127,11 @@ export default function App() {
   const handleLightingMood = useCallback((mood: LightingMoodId) => {
     setLightingMood(mood);
     sceneRef.current?.setLightingMood(mood);
+  }, []);
+
+  const handleWeatherMode = useCallback((mode: WeatherOverlayMode) => {
+    setWeatherMode(mode);
+    sceneRef.current?.setWeatherOverlay(mode);
   }, []);
 
   const handleToggleAudio = useCallback(() => {
@@ -180,6 +202,12 @@ export default function App() {
         handleCameraPreset('window-right');
       } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
         handleToggleCurtains();
+      } else if (e.key === 'w' || e.key === 'W' || e.key === 'ц' || e.key === 'Ц') {
+        setWeatherMode((prev) => {
+          const next = cycleWeatherOverlayMode(prev);
+          sceneRef.current?.setWeatherOverlay(next);
+          return next;
+        });
       } else if (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р') {
         setHudCollapsed((prev) => !prev);
       }
@@ -196,6 +224,9 @@ export default function App() {
       data-total-spreads={spreadMetas.length - 1}
       data-camera-preset={cameraPreset}
       data-lighting={lightingMood}
+      data-weather={weatherMode}
+      data-troy-audio={troyAudioState}
+      data-twilight-owl={twilightOwlState}
       data-curtains={curtainsClosed ? 'closed' : 'open'}
       data-hud-collapsed={String(hudCollapsed)}
     >
@@ -248,6 +279,7 @@ export default function App() {
         spreadMetas={spreadMetas}
         cameraPreset={cameraPreset}
         lightingMood={lightingMood}
+        weatherMode={weatherMode}
         curtainsClosed={curtainsClosed}
         audioEnabled={audioEnabled}
         collapsed={hudCollapsed}
@@ -257,6 +289,7 @@ export default function App() {
         onNext={handleNext}
         onCameraPreset={handleCameraPreset}
         onLightingMood={handleLightingMood}
+        onWeatherMode={handleWeatherMode}
         onToggleCurtains={handleToggleCurtains}
         onToggleAudio={handleToggleAudio}
         onToggleCollapsed={() => setHudCollapsed((prev) => !prev)}

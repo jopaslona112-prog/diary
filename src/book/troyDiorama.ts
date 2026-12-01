@@ -1,21 +1,115 @@
 import * as THREE from 'three';
 import {
   ACHAEAN_SHIP_PLACEMENTS,
+  DIORAMA_SKY_ENCLOSURE,
   TROY_DIORAMA_PLACEMENT,
   evaluateTroyTerrainY,
   type FactionId,
 } from './troyDioramaMath';
 import { createTroyBattleEffects } from './troyBattleEffects';
 import { buildSculptedTrojanHorse, buildSculptedWarChariot } from './troySculptedModels';
+import {
+  WARRIOR_SHADOW_MOOD_STYLE,
+  computeTroyShadowLightOffset,
+} from './troyWarriorShadowMath';
+import {
+  WEATHER_MOOD_PALETTES,
+  type WeatherOverlayMode,
+} from './weatherOverlayMath';
+import { createDioramaBirdsRig } from './dioramaBirds';
 
 export type TroyLightingMood = 'lamp' | 'daylight' | 'twilight';
 
 export interface TroyDioramaRig {
   root: THREE.Group;
   hitProxy: THREE.Mesh;
-  update: (elapsedSec: number) => void;
+  update: (elapsedSec: number, dt?: number) => void;
   setMood: (mood: TroyLightingMood) => void;
+  setWeather: (mode: WeatherOverlayMode) => void;
   disposables: Array<{ dispose: () => void }>;
+}
+
+/**
+ * Generates a hand-painted museum diorama Mediterranean sky cyclorama texture:
+ * warm sunlit Aegean horizon glow, soft distant Anatolian foothills, cerulean mid-sky,
+ * delicate high cirrus brush strokes, and deep zenith framing the sky headroom above Troy.
+ */
+function createDioramaSkyBackdropTexture(anisotropy: number): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Smooth vertical Mediterranean sky gradient (zenith -> horizon)
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+  skyGrad.addColorStop(0.0, '#44638c');
+  skyGrad.addColorStop(0.28, '#6588b3');
+  skyGrad.addColorStop(0.58, '#95b2cf');
+  skyGrad.addColorStop(0.80, '#d8c8b4');
+  skyGrad.addColorStop(0.92, '#e6cfb2');
+  skyGrad.addColorStop(1.0, '#c8b093');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft sunlit atmospheric glow toward the Aegean horizon right side
+  const sunGlow = ctx.createRadialGradient(w * 0.72, h * 0.78, 8, w * 0.72, h * 0.78, w * 0.42);
+  sunGlow.addColorStop(0.0, 'rgba(255, 241, 212, 0.42)');
+  sunGlow.addColorStop(0.45, 'rgba(255, 224, 178, 0.16)');
+  sunGlow.addColorStop(1.0, 'rgba(255, 224, 178, 0.0)');
+  ctx.fillStyle = sunGlow;
+  ctx.fillRect(0, 0, w, h);
+
+  // Delicate painted high-altitude wispy cirrus streaks
+  const wisps: Array<{ x: number; y: number; rx: number; ry: number; a: number }> = [
+    { x: 0.22, y: 0.24, rx: 0.15, ry: 0.024, a: 0.14 },
+    { x: 0.46, y: 0.18, rx: 0.18, ry: 0.020, a: 0.12 },
+    { x: 0.76, y: 0.26, rx: 0.16, ry: 0.022, a: 0.13 },
+    { x: 0.34, y: 0.38, rx: 0.14, ry: 0.018, a: 0.10 },
+    { x: 0.64, y: 0.42, rx: 0.13, ry: 0.018, a: 0.10 },
+  ];
+  for (const wisp of wisps) {
+    ctx.save();
+    ctx.translate(wisp.x * w, wisp.y * h);
+    ctx.scale(1, (wisp.ry * h) / (wisp.rx * w));
+    const wg = ctx.createRadialGradient(0, 0, 2, 0, 0, wisp.rx * w);
+    wg.addColorStop(0, `rgba(255, 250, 240, ${wisp.a})`);
+    wg.addColorStop(1, 'rgba(255, 250, 240, 0)');
+    ctx.fillStyle = wg;
+    ctx.beginPath();
+    ctx.arc(0, 0, wisp.rx * w, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Distant atmospheric Anatolian mountain ridges fading into horizon haze
+  ctx.beginPath();
+  ctx.moveTo(0, h);
+  ctx.lineTo(0, h * 0.85);
+  ctx.bezierCurveTo(w * 0.14, h * 0.78, w * 0.26, h * 0.81, w * 0.40, h * 0.86);
+  ctx.bezierCurveTo(w * 0.56, h * 0.90, w * 0.68, h * 0.84, w * 0.82, h * 0.88);
+  ctx.bezierCurveTo(w * 0.90, h * 0.90, w * 0.96, h * 0.89, w, h * 0.90);
+  ctx.lineTo(w, h);
+  ctx.closePath();
+  const ridgeGrad = ctx.createLinearGradient(0, h * 0.78, 0, h);
+  ridgeGrad.addColorStop(0, 'rgba(130, 128, 138, 0.34)');
+  ridgeGrad.addColorStop(1, 'rgba(148, 132, 112, 0.50)');
+  ctx.fillStyle = ridgeGrad;
+  ctx.fill();
+
+  // Subtle fine painted linen canvas weave so the backdrop feels handcrafted
+  for (let i = 0; i < 2200; i++) {
+    const px = (i * 97) % w;
+    const py = (i * 53) % h;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,250,242,0.03)' : 'rgba(30,40,60,0.03)';
+    ctx.fillRect(px, py, 2, 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  return tex;
 }
 
 /**
@@ -586,7 +680,10 @@ function createGreekSailTexture(): THREE.CanvasTexture {
  * Assembles the handcrafted museum-style tabletop miniature diorama of the Battle of Troy,
  * the Achaean army & ships, the walls & Scaean Gate of Troy, and the wooden Trojan Horse.
  */
-export function createTroyDiorama(anisotropy: number): TroyDioramaRig {
+export function createTroyDiorama(
+  anisotropy: number,
+  enableRealTimeShadows = true,
+): TroyDioramaRig {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
@@ -789,6 +886,116 @@ export function createTroyDiorama(anisotropy: number): TroyDioramaRig {
   plaque.position.set(0, 0.048, halfD + 0.038);
   root.add(plaque);
 
+  // === 1b. MUSEUM DIORAMA SKY BOUNDARY FRAME & PAINTED SKY BACKDROPS ===
+  const { frameHalfW, frameHalfD, skyTopY } = DIORAMA_SKY_ENCLOSURE;
+  const skyHeight = skyTopY - baseHeight;
+  const skyMidY = baseHeight + skyHeight * 0.5;
+
+  const skyTex = trackTex(createDioramaSkyBackdropTexture(anisotropy));
+  const initialSkyTint = WEATHER_MOOD_PALETTES.lamp.skyBackdropTint.none;
+  const skyBackdropMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: initialSkyTint,
+      map: skyTex,
+      emissive: new THREE.Color(initialSkyTint),
+      emissiveMap: skyTex,
+      emissiveIntensity: 0.58,
+      roughness: 0.94,
+      metalness: 0.0,
+    }),
+  );
+
+  // Four slender antique-brass corner columns rising from plinth corners to the sky cornice
+  const pillarGeo = trackGeo(new THREE.CylinderGeometry(0.013, 0.015, skyHeight, 10));
+  const collarGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.024, 0.032, 10));
+  const finialGeo = trackGeo(new THREE.SphereGeometry(0.020, 10, 8));
+  const corners: Array<[number, number]> = [
+    [-frameHalfW, -frameHalfD],
+    [frameHalfW, -frameHalfD],
+    [-frameHalfW, frameHalfD],
+    [frameHalfW, frameHalfD],
+  ];
+  for (const [cx, cz] of corners) {
+    const pillar = new THREE.Mesh(pillarGeo, brassMat);
+    pillar.position.set(cx, skyMidY, cz);
+    root.add(pillar);
+
+    const baseCollar = new THREE.Mesh(collarGeo, brassMat);
+    baseCollar.position.set(cx, baseHeight + 0.02, cz);
+    root.add(baseCollar);
+
+    const topCollar = new THREE.Mesh(collarGeo, brassMat);
+    topCollar.position.set(cx, skyTopY - 0.022, cz);
+    root.add(topCollar);
+
+    const finial = new THREE.Mesh(finialGeo, brassMat);
+    finial.position.set(cx, skyTopY + 0.026, cz);
+    root.add(finial);
+  }
+
+  // Four-sided upper walnut & brass cornice framing the top sky boundary (open center for natural light)
+  const corniceLongWalnutGeo = trackGeo(new THREE.BoxGeometry(frameHalfW * 2 + 0.044, 0.036, 0.034));
+  const corniceShortWalnutGeo = trackGeo(new THREE.BoxGeometry(0.034, 0.036, frameHalfD * 2 + 0.044));
+  const corniceLongBrassGeo = trackGeo(new THREE.BoxGeometry(frameHalfW * 2 + 0.052, 0.009, 0.040));
+  const corniceShortBrassGeo = trackGeo(new THREE.BoxGeometry(0.040, 0.009, frameHalfD * 2 + 0.052));
+  for (const cz of [-frameHalfD, frameHalfD]) {
+    const beam = new THREE.Mesh(corniceLongWalnutGeo, plinthWalnutMat);
+    beam.position.set(0, skyTopY, cz);
+    root.add(beam);
+
+    const trim = new THREE.Mesh(corniceLongBrassGeo, brassMat);
+    trim.position.set(0, skyTopY - 0.020, cz);
+    root.add(trim);
+  }
+  for (const cx of [-frameHalfW, frameHalfW]) {
+    const beam = new THREE.Mesh(corniceShortWalnutGeo, plinthWalnutMat);
+    beam.position.set(cx, skyTopY, 0);
+    root.add(beam);
+
+    const trim = new THREE.Mesh(corniceShortBrassGeo, brassMat);
+    trim.position.set(cx, skyTopY - 0.020, 0);
+    root.add(trim);
+  }
+
+  // L-shaped hand-painted Mediterranean sky cyclorama panels on Back (-Z) and Left (-X) sides
+  // with finished dark walnut exterior backing so the diorama reads as a bespoke shadowbox stage
+  const backSkyPanel = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(width + 0.04, skyHeight - 0.02)),
+    skyBackdropMat,
+  );
+  backSkyPanel.position.set(0, skyMidY - 0.005, -(halfD + 0.012));
+  root.add(backSkyPanel);
+
+  const backWalnutBacking = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(width + 0.08, skyHeight, 0.020)),
+    plinthWalnutMat,
+  );
+  backWalnutBacking.position.set(0, skyMidY, -(halfD + 0.026));
+  root.add(backWalnutBacking);
+
+  const leftSkyPanel = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(depth + 0.04, skyHeight - 0.02)),
+    skyBackdropMat,
+  );
+  leftSkyPanel.rotation.y = Math.PI * 0.5;
+  leftSkyPanel.position.set(-(halfW + 0.012), skyMidY - 0.005, 0);
+  root.add(leftSkyPanel);
+
+  const leftWalnutBacking = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.020, skyHeight, depth + 0.08)),
+    plinthWalnutMat,
+  );
+  leftWalnutBacking.position.set(-(halfW + 0.026), skyMidY, 0);
+  root.add(leftWalnutBacking);
+
+  // Subtle brass corner joinery strip at the inner back-left sky seam
+  const innerSkySeam = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.012, skyHeight - 0.02, 0.012)),
+    brassMat,
+  );
+  innerSkySeam.position.set(-(halfW + 0.010), skyMidY - 0.005, -(halfD + 0.010));
+  root.add(innerSkySeam);
+
   // === 2. SCULPTED MEDITERRANEAN COASTAL TERRAIN & SHIMMERING AEGEAN WATER ===
   const terrainGeo = trackGeo(new THREE.BoxGeometry(width, 1, depth, 42, 1, 34));
   const tPos = terrainGeo.attributes.position as THREE.BufferAttribute;
@@ -862,6 +1069,8 @@ export function createTroyDiorama(anisotropy: number): TroyDioramaRig {
       const mz = -lenZ * 0.44 + (m / Math.max(1, merlonCount - 1)) * lenZ * 0.88;
       const merlon = new THREE.Mesh(merlonGeo, stoneMat);
       merlon.position.set(0.048, wallH + 0.026, mz);
+      merlon.castShadow = true;
+      merlon.receiveShadow = true;
       seg.add(merlon);
     }
 
@@ -1109,6 +1318,8 @@ export function createTroyDiorama(anisotropy: number): TroyDioramaRig {
     rock.position.set(bx, by + 0.012 * sy, bz);
     rock.scale.set(sx, sy, sz);
     rock.rotation.set(bx * 2.1, bz * 3.3, 0.2);
+    rock.castShadow = true;
+    rock.receiveShadow = true;
     citadelGroup.add(rock);
   }
   root.add(citadelGroup);
@@ -1205,6 +1416,12 @@ export function createTroyDiorama(anisotropy: number): TroyDioramaRig {
     galley.group.position.set(s.x, sy, s.z);
     galley.group.rotation.y = s.rotationY;
     galley.group.scale.setScalar(s.scale);
+    galley.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
     root.add(galley.group);
     animatedSails.push(galley.sail);
   }
@@ -1282,41 +1499,102 @@ export function createTroyDiorama(anisotropy: number): TroyDioramaRig {
   root.add(battleEffects.group);
   disposables.push(...battleEffects.disposables);
 
-  // Single warm tabletop miniature firelight illuminating the Trojan Horse, walls & clashing bronze shields
-  const dioramaLight = new THREE.PointLight(0xffa042, 1.50, 4.0, 1.65);
+  // Mount dynamic soaring miniature Aegean gulls & Anatolian eagles inside the diorama sky boundary
+  const birdsRig = createDioramaBirdsRig();
+  root.add(birdsRig.group);
+  disposables.push(...birdsRig.disposables);
+
+  // Dedicated tight-frustum SpotLight aligned along the exact book-spread keyLight direction
+  // so miniature warriors cast crisp, high-resolution dynamic shadows across the battlefield & walls.
+  const initialShadowMood = WARRIOR_SHADOW_MOOD_STYLE.lamp;
+  const troyKeyShadowLight = new THREE.SpotLight(
+    initialShadowMood.spotColorHex,
+    initialShadowMood.spotIntensity,
+    7.4,
+    0.44,
+    0.68,
+    1.0,
+  );
+  troyKeyShadowLight.position.set(...computeTroyShadowLightOffset('lamp', 4.4));
+  troyKeyShadowLight.target.position.set(0, 0.14, 0);
+  troyKeyShadowLight.castShadow = enableRealTimeShadows;
+  troyKeyShadowLight.shadow.mapSize.set(2048, 2048);
+  troyKeyShadowLight.shadow.camera.near = 1.8;
+  troyKeyShadowLight.shadow.camera.far = 7.2;
+  troyKeyShadowLight.shadow.bias = -0.00025;
+  troyKeyShadowLight.shadow.normalBias = 0.004;
+  troyKeyShadowLight.shadow.radius = 2.2;
+  root.add(troyKeyShadowLight);
+  root.add(troyKeyShadowLight.target);
+
+  // Warm tabletop miniature firelight balanced with troyKeyShadowLight so exposure harmonizes with the book spread
+  const dioramaLight = new THREE.PointLight(
+    0xffa042,
+    initialShadowMood.fireLightIntensity,
+    4.0,
+    1.65,
+  );
   dioramaLight.position.set(-0.22, 0.92, 0.04);
   root.add(dioramaLight);
 
-  // Simplified invisible bounding-box click/hover proxy so clicking the diorama glides to the Troy preset
+  // Simplified invisible bounding-box click/hover proxy covering the diorama stage + sky frame
   const hitProxy = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(width + 0.14, 0.92, depth + 0.14)),
+    trackGeo(new THREE.BoxGeometry(width + 0.14, skyTopY, depth + 0.14)),
     trackMat(new THREE.MeshBasicMaterial({ visible: false })),
   );
-  hitProxy.position.set(0, 0.46, 0);
+  hitProxy.position.set(0, skyTopY * 0.5, 0);
   hitProxy.userData.isTroyDiorama = true;
   root.add(hitProxy);
 
-  let baseLightIntensity = 1.50;
+  let baseLightIntensity = initialShadowMood.fireLightIntensity;
+  let activeMood: TroyLightingMood = 'lamp';
+  let activeWeather: WeatherOverlayMode = 'none';
+  const targetSkyColor = new THREE.Color(initialSkyTint);
 
-  const setMood = (mood: TroyLightingMood) => {
-    if (mood === 'daylight') {
-      baseLightIntensity = 0.72;
-      dioramaLight.color.setHex(0xffcf88);
-      waterMat.color.setHex(0xffffff);
-    } else if (mood === 'twilight') {
-      baseLightIntensity = 1.82;
-      dioramaLight.color.setHex(0xff9536);
-      waterMat.color.setHex(0xb8c4f2);
-    } else {
-      baseLightIntensity = 1.50;
-      dioramaLight.color.setHex(0xffa042);
-      waterMat.color.setHex(0xdcebf7);
-    }
-    dioramaLight.intensity = baseLightIntensity;
-    battleEffects.setMood(mood);
+  const syncSkyBackdropMood = () => {
+    const skyTintHex = WEATHER_MOOD_PALETTES[activeMood].skyBackdropTint[activeWeather];
+    targetSkyColor.setHex(skyTintHex);
   };
 
-  const update = (elapsedSec: number) => {
+  const setMood = (mood: TroyLightingMood) => {
+    activeMood = mood;
+    const moodStyle = WARRIOR_SHADOW_MOOD_STYLE[mood];
+    troyKeyShadowLight.color.setHex(moodStyle.spotColorHex);
+    troyKeyShadowLight.intensity = moodStyle.spotIntensity;
+    troyKeyShadowLight.position.set(...computeTroyShadowLightOffset(mood, 4.4));
+
+    baseLightIntensity = moodStyle.fireLightIntensity;
+    if (mood === 'daylight') {
+      dioramaLight.color.setHex(0xffcf88);
+      waterMat.color.setHex(0xffffff);
+      skyBackdropMat.emissiveIntensity = 0.66;
+    } else if (mood === 'twilight') {
+      dioramaLight.color.setHex(0xff9536);
+      waterMat.color.setHex(0xb8c4f2);
+      skyBackdropMat.emissiveIntensity = 0.44;
+    } else {
+      dioramaLight.color.setHex(0xffa042);
+      waterMat.color.setHex(0xdcebf7);
+      skyBackdropMat.emissiveIntensity = 0.58;
+    }
+    dioramaLight.intensity = baseLightIntensity;
+    syncSkyBackdropMood();
+    battleEffects.setMood(mood);
+    birdsRig.setMood(mood);
+  };
+
+  const setWeather = (mode: WeatherOverlayMode) => {
+    activeWeather = mode;
+    syncSkyBackdropMood();
+    birdsRig.setWeather(mode);
+  };
+
+  const update = (elapsedSec: number, dt: number = 0.016) => {
+    // Smoothly transition painted diorama sky tint between lighting moods and weather states
+    const skyAlpha = 1 - Math.exp(-8 * Math.min(Math.max(dt, 0), 0.25));
+    skyBackdropMat.color.lerp(targetSkyColor, skyAlpha);
+    skyBackdropMat.emissive.lerp(targetSkyColor, skyAlpha);
+
     // Organic fire flicker on Troy's watchtower braziers, battlefield wrecks & Achaean campfire
     const lightFlicker =
       Math.sin(elapsedSec * 7.6) * 0.09 + Math.sin(elapsedSec * 13.4 + 0.8) * 0.06;
@@ -1344,8 +1622,9 @@ export function createTroyDiorama(anisotropy: number): TroyDioramaRig {
       animatedSails[i].rotation.y = Math.sin(elapsedSec * 1.9 + i * 1.1) * 0.04;
     }
 
-    // Advance all fighting warriors, flaming arrows, clash sparks, smoke plumes, dust & embers
+    // Advance all fighting warriors, flaming arrows, clash sparks, smoke plumes, dust, embers & sky birds
     battleEffects.update(elapsedSec);
+    birdsRig.update(elapsedSec);
   };
 
   return {
@@ -1353,6 +1632,7 @@ export function createTroyDiorama(anisotropy: number): TroyDioramaRig {
     hitProxy,
     update,
     setMood,
+    setWeather,
     disposables,
   };
 }

@@ -16,6 +16,7 @@ import {
   evaluateWindowFrostMask,
   evaluateWindowSnowHeight,
 } from './windowSnowMath';
+import type { TwilightOwlState } from './twilightOwlMath';
 
 export type RoomLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -30,6 +31,7 @@ export interface CozyWindowRoomRig {
   toggleCurtains: () => boolean;
   isCurtainsClosed: () => boolean;
   isCurtainAnimating: () => boolean;
+  getOwlState: () => TwilightOwlState;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -1963,7 +1965,7 @@ export function createCozyWindowRoom(
     snowPosAttr.needsUpdate = true;
 
     ambientDust.update(dt, elapsedSec);
-    exteriorDiorama.update(elapsedSec);
+    exteriorDiorama.update(elapsedSec, dt);
     rightWindow.update(dt, elapsedSec);
 
     // Smooth spring animation whenever curtains are opening or closing
@@ -2011,6 +2013,7 @@ export function createCozyWindowRoom(
     toggleCurtains,
     isCurtainsClosed: () => curtainsClosed,
     isCurtainAnimating: () => !curtainSettled,
+    getOwlState: exteriorDiorama.getOwlState,
     disposables,
   };
 }

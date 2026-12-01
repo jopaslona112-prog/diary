@@ -23,6 +23,26 @@ export interface SculptedWarriorLibrary {
 }
 
 /**
+ * Enables real-time shadow casting & receiving across all structural meshes of a sculpted
+ * miniature while skipping emissive flame/ember tips.
+ */
+function applySculptedShadowFlags(
+  root: THREE.Object3D,
+  excludeMaterials?: ReadonlySet<THREE.Material>,
+): void {
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (excludeMaterials && !Array.isArray(obj.material) && excludeMaterials.has(obj.material)) {
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      return;
+    }
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+  });
+}
+
+/**
  * Generates a subtle hammered-bronze micro-dimple bump texture so armor & shields gleam
  * like hand-forged museum bronze miniatures rather than flat plastic.
  */
@@ -268,6 +288,8 @@ export function createSculptedWarriorLibrary(params: {
   const neckGeo = trackGeo(new THREE.CylinderGeometry(0.0068, 0.0082, 0.014, 7));
   const headGeo = trackGeo(new THREE.SphereGeometry(0.0135, 9, 7));
 
+  const shadowExcludeMats = new Set<THREE.Material>([params.fireTipMat]);
+
   const buildWarrior = (spec: DuelFighterSpec): SculptedFighterRig => {
     const root = new THREE.Group();
     const isTroy = spec.faction === 'troy';
@@ -491,6 +513,7 @@ export function createSculptedWarriorLibrary(params: {
     }
 
     root.scale.setScalar(spec.scale);
+    applySculptedShadowFlags(root, shadowExcludeMats);
     return {
       spec,
       root,
@@ -808,6 +831,7 @@ export function buildSculptedTrojanHorse(
   towCoil.position.set(0.19, platformY + 0.02, 0.06);
   horse.add(towCoil);
 
+  applySculptedShadowFlags(horse);
   return horse;
 }
 
@@ -1049,5 +1073,6 @@ export function buildSculptedWarChariot(
   chariotSpearTip.rotation.z = -1.16;
   group.add(chariotSpearTip);
 
+  applySculptedShadowFlags(group);
   return group;
 }

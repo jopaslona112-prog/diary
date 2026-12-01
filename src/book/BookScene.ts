@@ -43,6 +43,13 @@ import { RIGHT_WINDOW_BOUNDS } from './rightWindowMath';
 import { WINDOW_ROOM_BOUNDS } from './snowMath';
 import { createTroyDiorama, type TroyDioramaRig } from './troyDiorama';
 import { EXTENDED_DESK_METRICS, TROY_DIORAMA_PLACEMENT } from './troyDioramaMath';
+import { createWeatherOverlayRig, type WeatherOverlayRig } from './weatherOverlay';
+import type { WeatherOverlayMode } from './weatherOverlayMath';
+import { TroyBattleSpatialAudio } from './troySpatialAudio';
+import type { TroyAudioProximityState } from './troySpatialAudioMath';
+import type { TwilightOwlState } from './twilightOwlMath';
+
+export type { TroyAudioProximityState, TwilightOwlState, WeatherOverlayMode };
 import {
   createContactShadowTexture,
   createFaceTexture,
@@ -69,6 +76,8 @@ export interface BookSceneCallbacks {
   onSpreadChange: (spread: number, totalLeaves: number) => void;
   onCameraPresetChange?: (preset: CameraPresetId) => void;
   onCurtainsChange?: (closed: boolean) => void;
+  onTroyAudioStateChange?: (state: TroyAudioProximityState) => void;
+  onTwilightOwlStateChange?: (state: TwilightOwlState) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -218,6 +227,10 @@ export class BookScene {
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private audio = new PaperAudioSynth();
+  private troyAudio = new TroyBattleSpatialAudio();
+  private readonly camRightVec = new THREE.Vector3();
+  private lastTroyAudioState: TroyAudioProximityState = 'silent';
+  private lastOwlState: TwilightOwlState = 'away';
 
   private keyLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
@@ -235,6 +248,7 @@ export class BookScene {
   private photoFrameRig?: PhotoFrameRig;
   private windowRoomRig?: CozyWindowRoomRig;
   private troyRig?: TroyDioramaRig;
+  private weatherRig?: WeatherOverlayRig;
   private elapsedSec = 0;
   private leaves: LeafRuntime[] = [];
   private hitMeshes: THREE.Object3D[] = [];
@@ -431,15 +445,16 @@ export class BookScene {
     this.keyLight = new THREE.DirectionalLight(mood.keyColor, mood.keyIntensity);
     this.keyLight.position.set(...mood.keyPos);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.camera.near = 1;
     this.keyLight.shadow.camera.far = 20;
     this.keyLight.shadow.camera.left = -8.4;
     this.keyLight.shadow.camera.right = 5.6;
     this.keyLight.shadow.camera.top = 5.5;
     this.keyLight.shadow.camera.bottom = -5.5;
-    this.keyLight.shadow.bias = -0.0005;
-    this.keyLight.shadow.normalBias = 0.02;
+    this.keyLight.shadow.bias = -0.0003;
+    this.keyLight.shadow.normalBias = 0.012;
+    this.keyLight.shadow.radius = 2.5;
     this.scene.add(this.keyLight);
 
     this.rimLight = new THREE.DirectionalLight(mood.rimColor, mood.rimIntensity);
@@ -549,10 +564,15 @@ export class BookScene {
     this.scene.add(frameShadow);
 
     // 3b. Handcrafted miniature Battle of Troy & Trojan Horse tabletop diorama on the extended left wing
-    const troyRig = createTroyDiorama(this.maxAnisotropy);
+    const troyRig = createTroyDiorama(this.maxAnisotropy, !this.isSoftwareGl);
     troyRig.root.position.set(TROY_DIORAMA_PLACEMENT.centerX, 0, TROY_DIORAMA_PLACEMENT.centerZ);
     this.scene.add(troyRig.root);
     this.troyRig = troyRig;
+
+    // 3c. Diorama-confined weather clouds & precipitation (none | snow | rain) mounted strictly inside Troy
+    const weatherRig = createWeatherOverlayRig();
+    troyRig.root.add(weatherRig.group);
+    this.weatherRig = weatherRig;
 
     const troyShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(TROY_DIORAMA_PLACEMENT.width + 0.34, TROY_DIORAMA_PLACEMENT.depth + 0.34),
@@ -1080,6 +1100,7 @@ export class BookScene {
   }
 
   public setCameraPreset(preset: CameraPresetId): void {
+    this.audio.unlock();
     const changed = this.activeCameraPreset !== preset;
     this.activeCameraPreset = preset;
     this.userHasOrbited = false;
@@ -1110,11 +1131,40 @@ export class BookScene {
     this.renderer.toneMappingExposure = mood.exposure;
     this.windowRoomRig?.setMood(moodId);
     this.troyRig?.setMood(moodId);
+    this.weatherRig?.setMood(moodId);
+    this.requestRender();
+  }
+
+  public setWeatherOverlay(mode: WeatherOverlayMode): void {
+    this.weatherRig?.setMode(mode);
+    this.troyRig?.setWeather(mode);
     this.requestRender();
   }
 
   public setAudioEnabled(enabled: boolean): void {
     this.audio.setEnabled(enabled);
+    this.troyAudio.setEnabled(enabled);
+    if (enabled) {
+      this.audio.unlock();
+    }
+    this.syncTroySpatialAudio();
+    this.requestRender();
+  }
+
+  private syncTroySpatialAudio(): void {
+    if (!this.troyRig) return;
+    this.camera.updateMatrixWorld();
+    this.camRightVec.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const audioParams = this.troyAudio.update(
+      this.audio.getContext(),
+      this.camera.position,
+      this.camRightVec,
+      this.elapsedSec,
+    );
+    if (audioParams.state !== this.lastTroyAudioState) {
+      this.lastTroyAudioState = audioParams.state;
+      this.callbacks.onTroyAudioStateChange?.(audioParams.state);
+    }
   }
 
   public setCurtainsClosed(closed: boolean): void {
@@ -1208,6 +1258,7 @@ export class BookScene {
   }
 
   private handlePointerDown(e: PointerEvent): void {
+    this.audio.unlock();
     this.pointerDownPos.x = e.clientX;
     this.pointerDownPos.y = e.clientY;
     if (e.pointerType === 'touch') {
@@ -1591,11 +1642,19 @@ export class BookScene {
       this.plushRig.headGroup.rotation.x = this.plushSquish * 0.22;
     }
 
-    // 4. Advance falling snow outside the cozy window, candle shimmer & miniature Troy animations
-    if (this.windowRoomRig || this.troyRig) {
+    // 4. Advance falling snow outside the cozy window, candle shimmer, miniature Troy & weather overlay
+    if (this.windowRoomRig || this.troyRig || this.weatherRig) {
       this.elapsedSec += dt;
       this.windowRoomRig?.update(dt, this.elapsedSec);
-      this.troyRig?.update(this.elapsedSec);
+      this.troyRig?.update(this.elapsedSec, dt);
+      this.weatherRig?.update(dt, this.elapsedSec);
+      if (this.windowRoomRig) {
+        const owlState = this.windowRoomRig.getOwlState();
+        if (owlState !== this.lastOwlState) {
+          this.lastOwlState = owlState;
+          this.callbacks.onTwilightOwlStateChange?.(owlState);
+        }
+      }
       anyActive = true;
     }
 
@@ -1604,6 +1663,9 @@ export class BookScene {
     if (controlsMoved && !this.isSoftwareGl) {
       anyActive = true;
     }
+
+    // 6. Update spatialized miniature battle audio inside the Troy diorama
+    this.syncTroySpatialAudio();
 
     return anyActive;
   }
@@ -1680,6 +1742,7 @@ export class BookScene {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
 
     this.controls.dispose();
+    this.troyAudio.dispose();
     this.audio.dispose();
 
     this.leaves.forEach((leaf) => {
@@ -1689,6 +1752,7 @@ export class BookScene {
     this.photoFrameRig?.disposables.forEach((d) => d.dispose());
     this.windowRoomRig?.disposables.forEach((d) => d.dispose());
     this.troyRig?.disposables.forEach((d) => d.dispose());
+    this.weatherRig?.disposables.forEach((d) => d.dispose());
     this.linenBump?.dispose();
     this.paperBump?.dispose();
 
