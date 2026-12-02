@@ -3,6 +3,8 @@ import {
   BookScene,
   type CameraPresetId,
   type LightingMoodId,
+  type LivingAudioSourceMode,
+  type LivingSpreadProfile,
   type OwlWingFlapSource,
   type TroyAudioProximityState,
   type TwilightOwlState,
@@ -18,8 +20,32 @@ import {
 } from './book/customStorage';
 import { AddContentModal } from './components/AddContentModal';
 import { ControlDock } from './components/ControlDock';
+import { resolveLivingSpreadProfile } from './book/livingPagesMath';
+import { clampAudioVolume, DEFAULT_AUDIO_VOLUME } from './book/paperAudioMath';
 
 const INITIAL_SPREAD = 2; // Start open on the cinema diary spread («Мне не больно» & «Служебный роман»)
+const VOLUME_STORAGE_KEY = 'diary-master-volume';
+
+function loadSavedAudioVolume(): number {
+  if (typeof window === 'undefined') return DEFAULT_AUDIO_VOLUME;
+  try {
+    const raw = window.localStorage.getItem(VOLUME_STORAGE_KEY);
+    if (raw === null) return DEFAULT_AUDIO_VOLUME;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampAudioVolume(parsed) : DEFAULT_AUDIO_VOLUME;
+  } catch {
+    return DEFAULT_AUDIO_VOLUME;
+  }
+}
+
+function persistAudioVolume(volume: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(VOLUME_STORAGE_KEY, clampAudioVolume(volume).toFixed(2));
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
+}
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -36,7 +62,15 @@ export default function App() {
   const [bloodMoon, setBloodMoon] = useState<boolean>(false);
   const [weatherMode, setWeatherMode] = useState<WeatherOverlayMode>('none');
   const [curtainsClosed, setCurtainsClosed] = useState<boolean>(false);
-  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [audioVolume, setAudioVolume] = useState<number>(() => loadSavedAudioVolume());
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(() => loadSavedAudioVolume() > 0.005);
+  const lastNonZeroVolumeRef = useRef<number>(
+    audioVolume > 0.05 ? audioVolume : DEFAULT_AUDIO_VOLUME,
+  );
+  const initialAudioRef = useRef<{ volume: number; enabled: boolean }>({
+    volume: audioVolume,
+    enabled: audioEnabled,
+  });
   const [pageAudioCount, setPageAudioCount] = useState<number>(0);
   const [troyAudioState, setTroyAudioState] = useState<TroyAudioProximityState>('silent');
   const [twilightOwlState, setTwilightOwlState] = useState<TwilightOwlState>('away');
@@ -48,6 +82,13 @@ export default function App() {
   const [lastOwlReaction, setLastOwlReaction] = useState<string>('none');
   const [rightShadeAlive, setRightShadeAlive] = useState<boolean>(false);
   const [rightShadeClicks, setRightShadeClicks] = useState<number>(0);
+  const [pageAlive, setPageAlive] = useState<boolean>(false);
+  const [livingProfile, setLivingProfile] = useState<LivingSpreadProfile | null>(() =>
+    resolveLivingSpreadProfile(INITIAL_SPREAD, INITIAL_LEAVES.length, 0),
+  );
+  const [livingMusicSteps, setLivingMusicSteps] = useState<number>(0);
+  const [livingAudioSource, setLivingAudioSource] = useState<LivingAudioSourceMode>('silent');
+  const [spotifyEmbedOpen, setSpotifyEmbedOpen] = useState<boolean>(false);
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -114,6 +155,18 @@ export default function App() {
         setRightShadeAlive(alive);
         setRightShadeClicks(clicks);
       },
+      onPageAliveChange: (alive, profile) => {
+        setPageAlive(alive);
+        setLivingProfile(profile);
+        if (!alive || !profile?.spotifyEmbedUrl) {
+          setSpotifyEmbedOpen(false);
+          sceneRef.current?.setSpotifyEmbedOpen(false);
+        }
+      },
+      onLivingMusicStep: (stepCount, sourceMode) => {
+        setLivingMusicSteps(stepCount);
+        setLivingAudioSource(sourceMode);
+      },
       onPageAudioPlay: (count) => {
         setPageAudioCount(count);
       },
@@ -122,6 +175,8 @@ export default function App() {
       },
     });
     sceneRef.current = bookScene;
+    bookScene.setAudioVolume(initialAudioRef.current.volume);
+    bookScene.setAudioEnabled(initialAudioRef.current.enabled);
 
     void loadSavedCustomLeaves().then((saved) => {
       if (cancelled || saved.length === 0) return;
@@ -170,19 +225,62 @@ export default function App() {
     sceneRef.current?.setWeatherOverlay(mode);
   }, []);
 
+  const handleVolumeChange = useCallback((nextVolume: number) => {
+    const clamped = clampAudioVolume(nextVolume);
+    if (clamped > 0.005) {
+      lastNonZeroVolumeRef.current = clamped;
+    }
+    const enabled = clamped > 0.005;
+    setAudioVolume(clamped);
+    setAudioEnabled(enabled);
+    persistAudioVolume(clamped);
+    sceneRef.current?.setAudioVolume(clamped);
+    sceneRef.current?.setAudioEnabled(enabled);
+  }, []);
+
   const handleToggleAudio = useCallback(() => {
     setAudioEnabled((prev) => {
       const next = !prev;
+      if (next && audioVolume <= 0.005) {
+        const restored =
+          lastNonZeroVolumeRef.current > 0.05 ? lastNonZeroVolumeRef.current : DEFAULT_AUDIO_VOLUME;
+        setAudioVolume(restored);
+        persistAudioVolume(restored);
+        sceneRef.current?.setAudioVolume(restored);
+      }
       sceneRef.current?.setAudioEnabled(next);
       return next;
     });
-  }, []);
+  }, [audioVolume]);
 
   const handleToggleCurtains = useCallback(() => {
     const next = sceneRef.current?.toggleCurtains();
     if (typeof next === 'boolean') {
       setCurtainsClosed(next);
     }
+  }, []);
+
+  const handleTogglePageAlive = useCallback(() => {
+    const next = sceneRef.current?.togglePageAlive();
+    if (typeof next === 'boolean') {
+      setPageAlive(next);
+      if (!next) {
+        setSpotifyEmbedOpen(false);
+        sceneRef.current?.setSpotifyEmbedOpen(false);
+      }
+    }
+  }, []);
+
+  const handleToggleSpotifyEmbed = useCallback(() => {
+    setSpotifyEmbedOpen((prev) => {
+      const next = !prev;
+      sceneRef.current?.setSpotifyEmbedOpen(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleCinemaTrack = useCallback(() => {
+    sceneRef.current?.toggleCinemaTrack();
   }, []);
 
   const handleCreateCustomLeaf = useCallback((spec: BookLeafSpec) => {
@@ -248,6 +346,8 @@ export default function App() {
           sceneRef.current?.setWeatherOverlay(next);
           return next;
         });
+      } else if (e.key === 'l' || e.key === 'L' || e.key === 'д' || e.key === 'Д') {
+        handleTogglePageAlive();
       } else if (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р') {
         setHudCollapsed((prev) => !prev);
       }
@@ -255,7 +355,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [addModalOpen, handleCameraPreset, handleToggleCurtains, leaves.length]);
+  }, [addModalOpen, handleCameraPreset, handleToggleCurtains, handleTogglePageAlive, leaves.length]);
 
   return (
     <main
@@ -280,6 +380,13 @@ export default function App() {
       data-owl-interactions={owlInteractionCount}
       data-owl-reaction={lastOwlReaction}
       data-audio-enabled={String(audioEnabled)}
+      data-audio-volume={Math.round((audioEnabled ? audioVolume : 0) * 100)}
+      data-page-alive={String(pageAlive)}
+      data-spotify-spread={String(Boolean(livingProfile?.hasSpotifyCode))}
+      data-spotify-uri={pageAlive ? (livingProfile?.spotifyUri ?? 'none') : 'none'}
+      data-living-track={pageAlive ? (livingProfile?.trackTitle ?? 'none') : 'none'}
+      data-living-audio-source={livingAudioSource}
+      data-living-music-steps={livingMusicSteps}
       data-page-audio-count={pageAudioCount}
       data-curtains={curtainsClosed ? 'closed' : 'open'}
       data-hud-collapsed={String(hudCollapsed)}
@@ -305,20 +412,48 @@ export default function App() {
 
       {/* Minimal Top-Left Editorial Title (clean, zero clutter) */}
       <header
-        className={`fixed top-0 left-0 right-0 z-10 pointer-events-none px-3.5 sm:px-6 pb-5 bg-gradient-to-b from-[#140e0a]/62 via-[#140e0a]/24 to-transparent transition-opacity duration-200 ${
+        className={`fixed top-0 left-0 right-0 z-10 pointer-events-none px-3.5 sm:px-5 pb-3 bg-gradient-to-b from-[#120c08]/85 via-[#120c08]/42 to-transparent transition-opacity duration-200 ${
           hudCollapsed ? 'opacity-0' : 'opacity-100'
         }`}
-        style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
+        style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
       >
-        <h1 className="font-editorial text-lg sm:text-3xl font-semibold tracking-tight text-[#f7f1e7] leading-tight drop-shadow-[0_2px_10px_rgba(12,8,5,0.92)] truncate">
+        <h1 className="font-editorial text-lg sm:text-2xl font-semibold tracking-tight text-[#f7f1e7] leading-tight drop-shadow-[0_2px_10px_rgba(10,6,4,0.96)] truncate">
           Дневник впечатлений
         </h1>
-        <p className="mt-0.5 text-[11px] sm:text-[13px] text-[#e3d6c5] tracking-wide drop-shadow-[0_1px_8px_rgba(12,8,5,0.95)] truncate">
-          <span>{activeMeta?.title}</span>
-          <span className="hidden sm:inline mx-2 text-[#b9a792]" aria-hidden="true">
+        <p className="mt-0.5 text-[11px] sm:text-xs text-[#ebe0d1] tracking-wide drop-shadow-[0_1px_8px_rgba(10,6,4,0.98)] flex items-center gap-1.5 min-w-0">
+          <span className="truncate">{activeMeta?.title}</span>
+          <span className="hidden md:inline text-[#c4b29d] shrink-0" aria-hidden="true">
             ·
           </span>
-          <span className="hidden sm:inline">{activeMeta?.subtitle}</span>
+          <span className="hidden md:inline truncate text-[#dfd2c0]">{activeMeta?.subtitle}</span>
+          {pageAlive && livingProfile?.trackTitle && (
+            <>
+              <span className="text-[#c4b29d] shrink-0" aria-hidden="true">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1 text-[#7ef2a8] font-medium min-w-0 shrink">
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  className="w-3 h-3 shrink-0"
+                  aria-hidden="true"
+                >
+                  <path d="M13 2v8.2a2.5 2.5 0 1 1-1.5-2.3V4.6L6 5.9v5.3a2.5 2.5 0 1 1-1.5-2.3V4.5L13 2z" />
+                </svg>
+                <span className="truncate">{livingProfile.trackTitle}</span>
+                {livingProfile.themeId === 'cinema' && (
+                  <button
+                    type="button"
+                    onClick={handleToggleCinemaTrack}
+                    aria-label="Сменить пластинку на киноразвороте"
+                    className="pointer-events-auto ml-1 shrink-0 underline decoration-[#d4ad5a]/60 underline-offset-2 text-[#f0d084] hover:text-[#fff3d1] transition-colors focus-visible:outline-2 focus-visible:outline-[#d4ad5a] rounded-sm"
+                  >
+                    другая сторона пластинки
+                  </button>
+                )}
+              </span>
+            </>
+          )}
         </p>
       </header>
 
@@ -348,16 +483,24 @@ export default function App() {
         weatherMode={weatherMode}
         curtainsClosed={curtainsClosed}
         audioEnabled={audioEnabled}
+        audioVolume={audioVolume}
+        pageAlive={pageAlive}
+        hasSpotifyOnSpread={Boolean(livingProfile?.hasSpotifyCode)}
+        spotifyEmbedUrl={livingProfile?.spotifyEmbedUrl ?? null}
+        spotifyEmbedOpen={spotifyEmbedOpen}
         collapsed={hudCollapsed}
         showAddPage={canEditPages}
         onSelectSpread={handleSelectSpread}
         onPrev={handlePrev}
         onNext={handleNext}
+        onTogglePageAlive={handleTogglePageAlive}
+        onToggleSpotifyEmbed={handleToggleSpotifyEmbed}
         onCameraPreset={handleCameraPreset}
         onLightingMood={handleLightingMood}
         onWeatherMode={handleWeatherMode}
         onToggleCurtains={handleToggleCurtains}
         onToggleAudio={handleToggleAudio}
+        onVolumeChange={handleVolumeChange}
         onToggleCollapsed={() => setHudCollapsed((prev) => !prev)}
         onOpenAddModal={() => {
           if (canEditPages) setAddModalOpen(true);

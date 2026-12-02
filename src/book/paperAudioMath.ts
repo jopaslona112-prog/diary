@@ -50,6 +50,27 @@ export interface PageRustleSchedule {
   voices: PageRustleVoiceProfile[];
 }
 
+export const DEFAULT_AUDIO_VOLUME = 0.75;
+
+/**
+ * Clamps normalized master audio volume safely into [0, 1].
+ */
+export function clampAudioVolume(volume: number): number {
+  if (!Number.isFinite(volume)) return DEFAULT_AUDIO_VOLUME;
+  return Math.max(0, Math.min(1, volume));
+}
+
+/**
+ * Maps a linear UI slider position [0..1] to a smooth perceptual loudness multiplier [0..1]
+ * so quiet listening levels remain finely controllable instead of dropping off abruptly near 0%.
+ */
+export function computePerceptualAudioGain(volume: number, enabled: boolean = true): number {
+  if (!enabled) return 0;
+  const v = clampAudioVolume(volume);
+  if (v <= 0.0005) return 0;
+  return Math.pow(v, 1.65);
+}
+
 export const PAPER_RUSTLE_LIMITS = {
   maxPaperDurationSec: 0.27,
   minPaperDurationSec: 0.17,

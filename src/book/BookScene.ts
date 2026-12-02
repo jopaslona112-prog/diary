@@ -68,14 +68,28 @@ export type {
   WeatherOverlayMode,
 };
 import {
+  createBookPBRTextureBundle,
+  createCoverFoilPBRMaps,
+  type BookPBRTextureBundle,
+} from './bookPbrTextures';
+import { computeGutterCreaseOcclusion, computeLeafForeEdgeTrim } from './bookRealismMath';
+import {
   createContactShadowTexture,
   createFaceTexture,
-  createLinenBumpTexture,
-  createPageEdgeTexture,
-  createPaperBumpTexture,
-  createSpineTexture,
   createWoodDeskTextures,
 } from './proceduralTextures';
+import {
+  LivingPagesMusicEngine,
+  type LivingAudioSourceMode,
+} from './livingPagesAudio';
+import {
+  resolveLivingSpreadProfile,
+  type CinemaTrackVariant,
+  type LivingSpreadProfile,
+} from './livingPagesMath';
+import { createLivingPagesRig, type LivingPagesRig } from './livingPagesRig';
+
+export type { CinemaTrackVariant, LivingAudioSourceMode, LivingSpreadProfile };
 
 export type CameraPresetId =
   | 'studio'
@@ -103,6 +117,8 @@ export interface BookSceneCallbacks {
   onOwlWingFlapChange?: (active: boolean, count: number, source: OwlWingFlapSource) => void;
   onOwlInteraction?: (count: number, kind: Exclude<OwlInteractionKind, 'none'>) => void;
   onRightShadeAliveChange?: (alive: boolean, clickCount: number) => void;
+  onPageAliveChange?: (alive: boolean, profile: LivingSpreadProfile | null) => void;
+  onLivingMusicStep?: (stepCount: number, sourceMode: LivingAudioSourceMode) => void;
   onPageAudioPlay?: (count: number) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
@@ -127,14 +143,54 @@ const SEG_X = 28;
 const SEG_Z = 14;
 const VERTS_PER_SIDE = (SEG_X + 1) * (SEG_Z + 1);
 
+/**
+ * Builds a rounded-corner beveled hardcover board ExtrudeGeometry centered at
+ * x in [0, coverW], y in [-thickness/2, +thickness/2], z in [-coverH/2, +coverH/2].
+ */
+function createRoundedCoverBoardGeometry(
+  coverW: number,
+  coverH: number,
+  thickness: number,
+): THREE.BufferGeometry {
+  const bevel = 0.0055;
+  const r = 0.028;
+  const innerW = coverW - bevel * 2;
+  const halfH = coverH * 0.5 - bevel;
+  const shape = new THREE.Shape();
+
+  // Sharp square inner spine edge (x = bevel), gently rounded outer corners (x = bevel + innerW)
+  shape.moveTo(bevel, -halfH);
+  shape.lineTo(bevel + innerW - r, -halfH);
+  shape.quadraticCurveTo(bevel + innerW, -halfH, bevel + innerW, -halfH + r);
+  shape.lineTo(bevel + innerW, halfH - r);
+  shape.quadraticCurveTo(bevel + innerW, halfH, bevel + innerW - r, halfH);
+  shape.lineTo(bevel, halfH);
+  shape.closePath();
+
+  const extrudeDepth = Math.max(0.01, thickness - bevel * 2);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: extrudeDepth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  // Rotate so shape XY lies flat in XZ and extrusion depth spans Y centered on 0
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, extrudeDepth * 0.5, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; target: [number, number, number] }> = {
   studio: {
     pos: [-0.52, 4.24, 5.96],
     target: [-0.58, 0.40, -0.24],
   },
   reading: {
-    pos: [0.0, 5.45, 0.45],
-    target: [0.0, 0.10, 0.04],
+    pos: [0.0, 6.22, 0.52],
+    target: [0.0, 0.10, 0.12],
   },
   'reading-left': {
     pos: [-1.10, 4.95, 0.56],
@@ -264,6 +320,7 @@ export class BookScene {
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private audio = new PaperAudioSynth();
+  private livingMusic: LivingPagesMusicEngine;
   private troyAudio = new TroyBattleSpatialAudio();
   private readonly camRightVec = new THREE.Vector3();
   private lastTroyAudioState: TroyAudioProximityState = 'silent';
@@ -289,12 +346,17 @@ export class BookScene {
   private windowRoomRig?: CozyWindowRoomRig;
   private troyRig?: TroyDioramaRig;
   private weatherRig?: WeatherOverlayRig;
+  private livingRig?: LivingPagesRig;
+  private pageAlive = false;
+  private cinemaVariant: CinemaTrackVariant = 0;
+  private lastOpenSpread = 2;
   private elapsedSec = 0;
   private leaves: LeafRuntime[] = [];
   private hitMeshes: THREE.Object3D[] = [];
 
-  private linenBump!: THREE.CanvasTexture;
-  private paperBump!: THREE.CanvasTexture;
+  private bookPbr!: BookPBRTextureBundle;
+  private paperRimMat!: THREE.MeshStandardMaterial;
+  private ribbonSwayImpulse = 0;
   private maxAnisotropy = 4;
 
   private currentSpread: number;
@@ -315,6 +377,8 @@ export class BookScene {
   private hoveringRightWindow = false;
   private hoveringOwl = false;
   private hoveringMoon = false;
+  private hoveringSpotify = false;
+  private hoveringVinyl = false;
   private activeTouchPts = new Map<number, TouchPoint2D>();
   private hadMultiTouch = false;
 
@@ -345,8 +409,18 @@ export class BookScene {
     this.audio.setOnPageTurnPlayed((count) => {
       this.callbacks.onPageAudioPlay?.(count);
     });
+    this.livingMusic = new LivingPagesMusicEngine(
+      () => this.audio.getContext(),
+      () => this.audio.unlock(),
+    );
+    this.livingMusic.setOnStepScheduled((count, mode) => {
+      this.callbacks.onLivingMusicStep?.(count, mode);
+    });
     this.isSoftwareGl = detectSoftwareGl();
     this.currentSpread = clampSpread(initialSpread, initialLeaves.length);
+    if (this.currentSpread > 0 && this.currentSpread < initialLeaves.length) {
+      this.lastOpenSpread = this.currentSpread;
+    }
 
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
@@ -700,12 +774,15 @@ export class BookScene {
   }
 
   private buildBook(leafSpecs: BookLeafSpec[]): void {
-    this.linenBump = createLinenBumpTexture(this.maxAnisotropy);
-    this.paperBump = createPaperBumpTexture(this.maxAnisotropy);
-    const spineTex = createSpineTexture(this.maxAnisotropy);
-    const pageEdgeTex = createPageEdgeTexture(this.maxAnisotropy);
+    this.bookPbr = createBookPBRTextureBundle(this.maxAnisotropy);
+    this.paperRimMat = new THREE.MeshStandardMaterial({
+      color: 0xe6ddcc,
+      roughness: 0.92,
+      metalness: 0.0,
+      envMapIntensity: 0.14,
+    });
 
-    this.hardware = createBookHardware(spineTex, this.linenBump, pageEdgeTex);
+    this.hardware = createBookHardware(this.bookPbr);
     this.bookRoot.add(this.hardware.spineGroup);
 
     leafSpecs.forEach((spec, idx) => {
@@ -715,7 +792,16 @@ export class BookScene {
       this.hitMeshes.push(runtime.hitMesh);
     });
 
+    this.livingRig = createLivingPagesRig();
+    this.bookRoot.add(this.livingRig.root);
+
     this.syncBookTransformAndBlocks(true);
+    const initialProfile = resolveLivingSpreadProfile(
+      this.currentSpread,
+      this.leaves.length,
+      this.cinemaVariant,
+    );
+    this.callbacks.onPageAliveChange?.(false, initialProfile);
   }
 
   private createLeafRuntime(spec: BookLeafSpec, index: number, totalLeaves: number): LeafRuntime {
@@ -736,26 +822,49 @@ export class BookScene {
     }
     disposables.push(frontTex, backTex);
 
-    const frontMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: frontTex,
-      bumpMap: spec.isCover ? this.linenBump : this.paperBump,
-      bumpScale: spec.isCover ? 0.014 : 0.005,
-      roughness: spec.isCover ? 0.88 : 0.94,
-      metalness: spec.isCover ? 0.04 : 0.0,
-      envMapIntensity: spec.isCover ? 0.35 : 0.18,
-      side: THREE.FrontSide,
-    });
-    const backMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: backTex,
-      bumpMap: spec.isCover ? this.linenBump : this.paperBump,
-      bumpScale: spec.isCover ? 0.014 : 0.005,
-      roughness: spec.isCover ? 0.88 : 0.94,
-      metalness: spec.isCover ? 0.04 : 0.0,
-      envMapIntensity: spec.isCover ? 0.35 : 0.18,
-      side: THREE.FrontSide,
-    });
+    const buildFaceMaterial = (
+      faceKind: BookLeafSpec['front']['kind'],
+      tex: THREE.CanvasTexture,
+    ): THREE.MeshStandardMaterial => {
+      if (spec.isCover) {
+        const hasFoil = faceKind === 'front-cover' || faceKind === 'back-cover';
+        const foilMaps = hasFoil ? createCoverFoilPBRMaps(faceKind, this.maxAnisotropy) : null;
+        if (foilMaps) {
+          disposables.push(foilMaps.metalnessMap, foilMaps.roughnessMap);
+        }
+        return new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          map: tex,
+          normalMap: this.bookPbr.linenNormal,
+          normalScale: new THREE.Vector2(0.62, 0.62),
+          metalnessMap: foilMaps?.metalnessMap ?? null,
+          metalness: hasFoil ? 0.9 : 0.04,
+          roughnessMap: foilMaps?.roughnessMap ?? this.bookPbr.linenRoughness,
+          roughness: 1.0,
+          sheen: 0.18,
+          sheenRoughness: 0.85,
+          sheenColor: new THREE.Color(0x6e418a),
+          envMapIntensity: hasFoil ? 0.68 : 0.28,
+          side: THREE.FrontSide,
+        });
+      }
+
+      return new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: tex,
+        normalMap: this.bookPbr.paperNormal,
+        normalScale: new THREE.Vector2(0.22, 0.22),
+        roughnessMap: this.bookPbr.paperRoughness,
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.16,
+        vertexColors: true,
+        side: THREE.FrontSide,
+      });
+    };
+
+    const frontMat = buildFaceMaterial(spec.front.kind, frontTex);
+    const backMat = buildFaceMaterial(spec.back.kind, backTex);
     disposables.push(frontMat, backMat);
 
     if (spec.isCover) {
@@ -765,31 +874,35 @@ export class BookScene {
       const coverH = pageHeight + coverOverhangZ * 2;
 
       const pivot = new THREE.Group();
-      const boardCoreMat = new THREE.MeshStandardMaterial({
-        color: 0x4b1d64,
-        bumpMap: this.linenBump,
-        bumpScale: 0.012,
-        roughness: 0.88,
+      const boardCoreMat = new THREE.MeshPhysicalMaterial({
+        color: 0x3a144f,
+        normalMap: this.bookPbr.linenNormal,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughnessMap: this.bookPbr.linenRoughness,
+        roughness: 0.94,
         metalness: 0.04,
+        sheen: 0.18,
+        sheenRoughness: 0.85,
+        sheenColor: new THREE.Color(0x6e418a),
+        envMapIntensity: 0.28,
       });
       disposables.push(boardCoreMat);
 
-      const coreGeo = new THREE.BoxGeometry(coverW, coverThickness, coverH);
+      const coreGeo = createRoundedCoverBoardGeometry(coverW, coverH, coverThickness);
       disposables.push(coreGeo);
       const coreMesh = new THREE.Mesh(coreGeo, boardCoreMat);
-      coreMesh.position.set(coverW * 0.5, 0, 0);
       coreMesh.castShadow = true;
       coreMesh.receiveShadow = true;
       coreMesh.userData.leafIndex = index;
       pivot.add(coreMesh);
 
-      // Front cover face (+Y, upright when turn = 0)
-      const faceGeo = new THREE.PlaneGeometry(coverW - 0.01, coverH - 0.01);
+      // Front cover face (+Y, upright when turn = 0), inset cleanly inside beveled edge
+      const faceGeo = new THREE.PlaneGeometry(coverW - 0.022, coverH - 0.022);
       disposables.push(faceGeo);
 
       const frontPlane = new THREE.Mesh(faceGeo, frontMat);
       frontPlane.rotation.x = -Math.PI / 2;
-      frontPlane.position.set(coverW * 0.5, coverThickness * 0.5 + 0.0018, 0);
+      frontPlane.position.set(coverW * 0.5, coverThickness * 0.5 + 0.0014, 0);
       frontPlane.receiveShadow = true;
       frontPlane.userData.leafIndex = index;
       pivot.add(frontPlane);
@@ -799,13 +912,22 @@ export class BookScene {
       backPlane.rotation.order = 'ZYX';
       backPlane.rotation.x = -Math.PI / 2;
       backPlane.rotation.z = Math.PI;
-      backPlane.position.set(coverW * 0.5, -(coverThickness * 0.5 + 0.0018), 0);
+      backPlane.position.set(coverW * 0.5, -(coverThickness * 0.5 + 0.0014), 0);
       backPlane.receiveShadow = true;
       backPlane.userData.leafIndex = index;
       pivot.add(backPlane);
 
-      // Brass corner protectors on outer corners of hardcover board
-      const corners = createBrassCornerGuards(coverW, coverH, coverThickness);
+      // Subtle sculpted French-joint cloth hinge ridge strictly on the outer cover face
+      const outerSign = spec.front.kind === 'front-cover' ? 1 : -1;
+      const jointBeadGeo = new THREE.CylinderGeometry(0.0045, 0.0045, coverH - 0.04, 8);
+      jointBeadGeo.rotateX(Math.PI / 2);
+      disposables.push(jointBeadGeo);
+      const jointBead = new THREE.Mesh(jointBeadGeo, boardCoreMat);
+      jointBead.position.set(0.092, outerSign * (coverThickness * 0.49), 0);
+      pivot.add(jointBead);
+
+      // Ornate brushed-brass corner protectors with rivets on outer corners
+      const corners = createBrassCornerGuards(coverW, coverH, coverThickness, this.bookPbr);
       pivot.add(corners);
 
       const stackY = computeLeafStackY(index, initialTurn, totalLeaves);
@@ -827,11 +949,11 @@ export class BookScene {
       };
     }
 
-    // Flexible 3D Paper Leaf with dual-face curved BufferGeometry
+    // Flexible 3D Paper Leaf with dual-face curved BufferGeometry + stitched cream edge rim
     const geometry = this.createPaperBufferGeometry();
     disposables.push(geometry);
 
-    const mesh = new THREE.Mesh(geometry, [frontMat, backMat]);
+    const mesh = new THREE.Mesh(geometry, [frontMat, backMat, this.paperRimMat]);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
@@ -864,17 +986,18 @@ export class BookScene {
     const totalVerts = VERTS_PER_SIDE * 2;
     const positions = new Float32Array(totalVerts * 3);
     const normals = new Float32Array(totalVerts * 3);
+    const colors = new Float32Array(totalVerts * 3);
     const uvs = new Float32Array(totalVerts * 2);
+
+    colors.fill(1);
 
     for (let iz = 0; iz <= SEG_Z; iz++) {
       const v = iz / SEG_Z;
       for (let ix = 0; ix <= SEG_X; ix++) {
         const u = ix / SEG_X;
         const idx = iz * (SEG_X + 1) + ix;
-        // Front face UV
         uvs[idx * 2] = u;
         uvs[idx * 2 + 1] = v;
-        // Back face UV (mirrored u so verso is upright when turned 180 deg)
         const bIdx = VERTS_PER_SIDE + idx;
         uvs[bIdx * 2] = 1 - u;
         uvs[bIdx * 2 + 1] = v;
@@ -882,10 +1005,12 @@ export class BookScene {
     }
 
     const indicesPerSide = SEG_X * SEG_Z * 6;
-    const indices = new Uint16Array(indicesPerSide * 2);
+    // Closed paper perimeter rim along outer fore-edge (SEG_Z), head edge (SEG_X), tail edge (SEG_X)
+    const rimIndicesCount = (SEG_Z + SEG_X * 2) * 6;
+    const indices = new Uint16Array(indicesPerSide * 2 + rimIndicesCount);
     let ptr = 0;
 
-    // Front face triangles (+Y upward winding)
+    // Group 0: Front face triangles (+Y upward winding)
     for (let iz = 0; iz < SEG_Z; iz++) {
       for (let ix = 0; ix < SEG_X; ix++) {
         const a = iz * (SEG_X + 1) + ix;
@@ -901,7 +1026,7 @@ export class BookScene {
       }
     }
 
-    // Back face triangles (-Y winding, becomes +Y when turned onto left stack)
+    // Group 1: Back face triangles (-Y winding, becomes +Y when turned onto left stack)
     for (let iz = 0; iz < SEG_Z; iz++) {
       for (let ix = 0; ix < SEG_X; ix++) {
         const a = VERTS_PER_SIDE + iz * (SEG_X + 1) + ix;
@@ -917,13 +1042,57 @@ export class BookScene {
       }
     }
 
+    // Group 2: Stitched paper thickness rim connecting front & back edges
+    const rimStart = ptr;
+    // 2a. Outer fore-edge (ix = SEG_X)
+    for (let iz = 0; iz < SEG_Z; iz++) {
+      const f0 = iz * (SEG_X + 1) + SEG_X;
+      const f1 = (iz + 1) * (SEG_X + 1) + SEG_X;
+      const b0 = VERTS_PER_SIDE + f0;
+      const b1 = VERTS_PER_SIDE + f1;
+      indices[ptr++] = f0;
+      indices[ptr++] = b0;
+      indices[ptr++] = b1;
+      indices[ptr++] = f0;
+      indices[ptr++] = b1;
+      indices[ptr++] = f1;
+    }
+    // 2b. Tail edge (iz = 0)
+    for (let ix = 0; ix < SEG_X; ix++) {
+      const f0 = ix;
+      const f1 = ix + 1;
+      const b0 = VERTS_PER_SIDE + f0;
+      const b1 = VERTS_PER_SIDE + f1;
+      indices[ptr++] = f0;
+      indices[ptr++] = f1;
+      indices[ptr++] = b1;
+      indices[ptr++] = f0;
+      indices[ptr++] = b1;
+      indices[ptr++] = b0;
+    }
+    // 2c. Head edge (iz = SEG_Z)
+    for (let ix = 0; ix < SEG_X; ix++) {
+      const f0 = SEG_Z * (SEG_X + 1) + ix;
+      const f1 = f0 + 1;
+      const b0 = VERTS_PER_SIDE + f0;
+      const b1 = VERTS_PER_SIDE + f1;
+      indices[ptr++] = f0;
+      indices[ptr++] = b1;
+      indices[ptr++] = f1;
+      indices[ptr++] = f0;
+      indices[ptr++] = b0;
+      indices[ptr++] = b1;
+    }
+
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     geometry.clearGroups();
     geometry.addGroup(0, indicesPerSide, 0);
     geometry.addGroup(indicesPerSide, indicesPerSide, 1);
+    geometry.addGroup(rimStart, ptr - rimStart, 2);
     return geometry;
   }
 
@@ -942,8 +1111,10 @@ export class BookScene {
     if (!geometry) return;
 
     const { pageWidth, pageHeight, paperHalfThickness } = BOOK_DIMENSIONS;
+    const effectiveWidth = pageWidth + computeLeafForeEdgeTrim(leafIndex);
     const posAttr = geometry.attributes.position as THREE.BufferAttribute;
     const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
+    const colorAttr = geometry.attributes.color as THREE.BufferAttribute;
     const stackY = computeLeafStackY(leafIndex, leaf.turn, totalLeaves);
 
     for (let iz = 0; iz <= SEG_Z; iz++) {
@@ -954,17 +1125,22 @@ export class BookScene {
           u,
           v,
           leaf.turn,
-          pageWidth,
+          effectiveWidth,
           pageHeight,
           false,
           leaf.hoverLift,
           openFactor,
         );
 
+        const ao = computeGutterCreaseOcclusion(u, leaf.turn, openFactor);
+        // Subtle warm paper crease tint (slightly deeper sepia in the inner binding shadow)
+        const aoR = ao;
+        const aoG = ao * (0.985 + 0.015 * ao);
+        const aoB = ao * (0.965 + 0.035 * ao);
+
         const idx = iz * (SEG_X + 1) + ix;
         const bIdx = VERTS_PER_SIDE + idx;
 
-        // Front vertex displaced +halfThickness along normal
         posAttr.setXYZ(
           idx,
           pt.x + pt.nx * paperHalfThickness,
@@ -972,8 +1148,8 @@ export class BookScene {
           pt.z,
         );
         normAttr.setXYZ(idx, pt.nx, pt.ny, pt.nz);
+        colorAttr.setXYZ(idx, aoR, aoG, aoB);
 
-        // Back vertex displaced -halfThickness along normal (reversed normal)
         posAttr.setXYZ(
           bIdx,
           pt.x - pt.nx * paperHalfThickness,
@@ -981,11 +1157,13 @@ export class BookScene {
           pt.z,
         );
         normAttr.setXYZ(bIdx, -pt.nx, -pt.ny, -pt.nz);
+        colorAttr.setXYZ(bIdx, aoR, aoG, aoB);
       }
     }
 
     posAttr.needsUpdate = true;
     normAttr.needsUpdate = true;
+    colorAttr.needsUpdate = true;
     geometry.computeBoundingSphere();
   }
 
@@ -995,6 +1173,7 @@ export class BookScene {
     const frontCoverTurn = this.leaves[0].turn;
     const backCoverTurn = this.leaves[totalLeaves - 1].turn;
     const metrics = computeBookStackMetrics(totalLeaves);
+    const openFactor = computeBookOpenFactor(frontCoverTurn, backCoverTurn);
 
     const targetX = computeBookCenterShiftX(frontCoverTurn, backCoverTurn, BOOK_DIMENSIONS.pageWidth);
     this.bookRoot.position.x = targetX;
@@ -1006,7 +1185,6 @@ export class BookScene {
     this.bookContactShadow.scale.set(0.56 + openAmount * 0.44, 1, 1);
 
     // Dynamically hinge the curved spine so it seals top-to-bottom cover edges when closed
-    // (left side on closed front, right side on closed back) and tucks beneath the gutter when open
     const midTurn = (frontCoverTurn + backCoverTurn) * 0.5;
     const openSpineY = metrics.bottomCoverY + 0.014;
     this.hardware.spinePivot.rotation.z = midTurn * Math.PI;
@@ -1014,8 +1192,15 @@ export class BookScene {
       metrics.closedMidY * (1 - openAmount) + openSpineY * openAmount;
     this.hardware.spinePivot.scale.y = metrics.closedThickness / this.hardware.spineBaseThickness;
 
-    // Update left & right stacked page block thickness strictly inside the physical cavity
-    // between bottomCoverTopY and the settled paper stack so it never pokes through any cover or leaf
+    // Soft recessed gutter AO plane visible only when the book lies open
+    this.hardware.gutterShadowMesh.visible = openFactor > 0.08;
+    if (this.hardware.gutterShadowMesh.visible) {
+      const mat = this.hardware.gutterShadowMesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.56 * openFactor;
+      this.hardware.gutterShadowMesh.position.y = metrics.firstPaperY - 0.004;
+    }
+
+    // Update arched left & right stacked page blocks strictly inside the physical cavity
     let leftSettled = 0;
     let rightSettled = 0;
     for (let i = 1; i < totalLeaves - 1; i++) {
@@ -1034,22 +1219,24 @@ export class BookScene {
       metrics.firstPaperY + Math.max(0, leftSettled - 1) * metrics.paperPitch - 0.004,
     );
     const leftHeight = leftTopY - blockBottomY;
-    this.hardware.leftBlock.visible = frontFlatOpen && leftSettled > 0.25 && leftHeight > 0.003;
-    if (this.hardware.leftBlock.visible) {
-      this.hardware.leftBlock.scale.y = leftHeight / this.hardware.blockBaseHeight;
-      this.hardware.leftBlock.position.y = blockBottomY + leftHeight * 0.5;
-    }
+    const leftVisible = frontFlatOpen && leftSettled > 0.25 && leftHeight > 0.003;
 
     const rightTopY = Math.min(
       maxBlockTopY,
       metrics.firstPaperY + Math.max(0, rightSettled - 1) * metrics.paperPitch - 0.004,
     );
     const rightHeight = rightTopY - blockBottomY;
-    this.hardware.rightBlock.visible = backFlatOpen && rightSettled > 0.25 && rightHeight > 0.003;
-    if (this.hardware.rightBlock.visible) {
-      this.hardware.rightBlock.scale.y = rightHeight / this.hardware.blockBaseHeight;
-      this.hardware.rightBlock.position.y = blockBottomY + rightHeight * 0.5;
-    }
+    const rightVisible = backFlatOpen && rightSettled > 0.25 && rightHeight > 0.003;
+
+    this.hardware.updatePageBlocks(
+      leftVisible,
+      blockBottomY,
+      Math.max(0.004, leftHeight),
+      rightVisible,
+      blockBottomY,
+      Math.max(0.004, rightHeight),
+      openFactor,
+    );
   }
 
   public goToSpread(targetSpread: number, playAudio: boolean = true): void {
@@ -1067,6 +1254,10 @@ export class BookScene {
       prevSpread === this.leaves.length;
 
     this.currentSpread = clamped;
+    if (clamped > 0 && clamped < this.leaves.length) {
+      this.lastOpenSpread = clamped;
+    }
+    this.ribbonSwayImpulse = Math.min(1.25, this.ribbonSwayImpulse + 0.72);
     this.windowRoomRig?.notifyBookInteraction();
     this.leaves.forEach((leaf, idx) => {
       leaf.targetTurn = computeLeafTargetTurn(idx, clamped);
@@ -1079,6 +1270,31 @@ export class BookScene {
         direction,
         pageCount,
       });
+    }
+
+    // Sync living-page music & Spotify scanner across spread transitions
+    const nextProfile = resolveLivingSpreadProfile(
+      clamped,
+      this.leaves.length,
+      this.cinemaVariant,
+    );
+    if (!nextProfile) {
+      if (this.pageAlive) {
+        this.pageAlive = false;
+      }
+      this.livingMusic.setProfileState(false, null, false);
+      this.callbacks.onPageAliveChange?.(false, null);
+    } else if (this.pageAlive) {
+      this.livingMusic.setProfileState(true, nextProfile, playAudio);
+      if (nextProfile.hasSpotifyCode) {
+        this.livingRig?.triggerSpotifyScan();
+        if (playAudio) {
+          this.livingMusic.playSpotifyScanChime(nextProfile.themeId);
+        }
+      }
+      this.callbacks.onPageAliveChange?.(true, nextProfile);
+    } else {
+      this.callbacks.onPageAliveChange?.(false, nextProfile);
     }
 
     // Re-center single-page reading camera when opening/closing the book covers
@@ -1271,11 +1487,89 @@ export class BookScene {
 
   public setAudioEnabled(enabled: boolean): void {
     this.audio.setEnabled(enabled);
+    this.livingMusic.setAudioEnabled(enabled);
     this.troyAudio.setEnabled(enabled);
     if (enabled) {
       this.audio.unlock();
     }
     this.syncTroySpatialAudio();
+    this.requestRender();
+  }
+
+  public setAudioVolume(volume: number): void {
+    this.audio.setVolume(volume);
+    this.livingMusic.setVolume(volume);
+    this.troyAudio.setVolume(volume);
+    this.syncTroySpatialAudio();
+    this.requestRender();
+  }
+
+  public isPageAlive(): boolean {
+    return this.pageAlive;
+  }
+
+  public setPageAlive(alive: boolean): boolean {
+    this.audio.unlock();
+    if (alive && (this.currentSpread <= 0 || this.currentSpread >= this.leaves.length)) {
+      const openTarget = Math.max(1, Math.min(this.leaves.length - 1, this.lastOpenSpread || 2));
+      this.goToSpread(openTarget, true);
+    }
+
+    const profile = resolveLivingSpreadProfile(
+      this.currentSpread,
+      this.leaves.length,
+      this.cinemaVariant,
+    );
+    if (alive && profile) {
+      this.pageAlive = true;
+      this.livingMusic.setProfileState(true, profile, true);
+      if (profile.hasSpotifyCode) {
+        this.livingRig?.triggerSpotifyScan();
+        this.livingMusic.playSpotifyScanChime(profile.themeId);
+      }
+      this.callbacks.onPageAliveChange?.(true, profile);
+    } else {
+      this.pageAlive = false;
+      this.livingMusic.setProfileState(false, null, false);
+      this.callbacks.onPageAliveChange?.(false, profile);
+    }
+
+    this.windowRoomRig?.notifyBookInteraction();
+    this.requestRender();
+    return this.pageAlive;
+  }
+
+  public togglePageAlive(): boolean {
+    return this.setPageAlive(!this.pageAlive);
+  }
+
+  public toggleCinemaTrack(): CinemaTrackVariant {
+    this.audio.unlock();
+    this.cinemaVariant = this.cinemaVariant === 0 ? 1 : 0;
+    const profile = resolveLivingSpreadProfile(
+      this.currentSpread,
+      this.leaves.length,
+      this.cinemaVariant,
+    );
+    if (!this.pageAlive && profile) {
+      this.setPageAlive(true);
+      this.livingMusic.playVinylNeedleDrop();
+      return this.cinemaVariant;
+    }
+    this.livingMusic.playVinylNeedleDrop();
+    if (this.pageAlive && profile) {
+      this.livingMusic.setProfileState(true, profile, true);
+      this.callbacks.onPageAliveChange?.(true, profile);
+    } else {
+      this.callbacks.onPageAliveChange?.(this.pageAlive, profile);
+    }
+    this.windowRoomRig?.notifyBookInteraction();
+    this.requestRender();
+    return this.cinemaVariant;
+  }
+
+  public setSpotifyEmbedOpen(open: boolean): void {
+    this.livingMusic.setExternalEmbedActive(open);
     this.requestRender();
   }
 
@@ -1453,6 +1747,27 @@ export class BookScene {
       return;
     }
 
+    // Clicking directly on a pasted Spotify Code sticker scans & toggles living music on that spread
+    if (
+      this.livingRig &&
+      this.livingRig.isSpotifyHitActive() &&
+      this.raycaster.intersectObject(this.livingRig.spotifyHitProxy, false).length > 0
+    ) {
+      this.windowRoomRig?.notifyBookInteraction();
+      this.togglePageAlive();
+      return;
+    }
+
+    // Clicking the 3D spinning vinyl turntable on the Cinema spread switches between the two film songs
+    if (
+      this.livingRig &&
+      this.livingRig.isVinylHitActive() &&
+      this.raycaster.intersectObject(this.livingRig.vinylHitProxy, false).length > 0
+    ) {
+      this.toggleCinemaTrack();
+      return;
+    }
+
     const hits = this.raycaster.intersectObjects(this.hitMeshes, false);
     if (hits.length === 0) {
       // Clicking or tapping directly on either draped curtain smoothly opens or closes them
@@ -1621,8 +1936,31 @@ export class BookScene {
         this.troyRig &&
         this.raycaster.intersectObject(this.troyRig.hitProxy, false).length > 0,
     );
+    const overSpotify = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        this.livingRig &&
+        this.livingRig.isSpotifyHitActive() &&
+        this.raycaster.intersectObject(this.livingRig.spotifyHitProxy, false).length > 0,
+    );
+    this.livingRig?.setSpotifyHovered(overSpotify);
+
+    const overVinyl = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overSpotify &&
+        this.livingRig &&
+        this.livingRig.isVinylHitActive() &&
+        this.raycaster.intersectObject(this.livingRig.vinylHitProxy, false).length > 0,
+    );
+    this.livingRig?.setVinylHovered(overVinyl);
+
     const hits =
-      overPlush || overFrame || overTroy ? [] : this.raycaster.intersectObjects(this.hitMeshes, false);
+      overPlush || overFrame || overTroy || overSpotify || overVinyl
+        ? []
+        : this.raycaster.intersectObjects(this.hitMeshes, false);
 
     let nextHovered = -1;
     if (hits.length > 0) {
@@ -1732,18 +2070,26 @@ export class BookScene {
       overPlush !== this.hoveringPlush ||
       overFrame !== this.hoveringFrame ||
       overTroy !== this.hoveringTroy ||
+      overSpotify !== this.hoveringSpotify ||
+      overVinyl !== this.hoveringVinyl ||
       overCurtain !== this.hoveringCurtain ||
       overOwl !== this.hoveringOwl ||
       overMoon !== this.hoveringMoon ||
       overRightWindow !== this.hoveringRightWindow
     ) {
-      if (nextHovered >= 0 && nextHovered !== this.hoveredLeafIndex) {
+      if (
+        (nextHovered >= 0 && nextHovered !== this.hoveredLeafIndex) ||
+        overSpotify ||
+        overVinyl
+      ) {
         this.windowRoomRig?.notifyBookInteraction();
       }
       this.hoveredLeafIndex = nextHovered;
       this.hoveringPlush = overPlush;
       this.hoveringFrame = overFrame;
       this.hoveringTroy = overTroy;
+      this.hoveringSpotify = overSpotify;
+      this.hoveringVinyl = overVinyl;
       this.hoveringCurtain = overCurtain;
       this.hoveringOwl = overOwl;
       this.hoveringMoon = overMoon;
@@ -1753,6 +2099,8 @@ export class BookScene {
         overPlush ||
         overFrame ||
         overTroy ||
+        overSpotify ||
+        overVinyl ||
         overCurtain ||
         overOwl ||
         overMoon ||
@@ -1804,11 +2152,17 @@ export class BookScene {
         aspect,
         bookClosed,
       );
+      this.camera.fov = responsive.fov;
+      this.camera.updateProjectionMatrix();
+      this.cameraTransitionActive = false;
       this.camera.position.set(...responsive.pos);
       this.controls.target.set(...responsive.target);
+      _targetCamPos.set(...responsive.pos);
+      _targetControlsPos.set(...responsive.target);
       this.controls.update();
     }
 
+    this.renderer.render(this.scene, this.camera);
     this.requestRender();
   }
 
@@ -1820,8 +2174,8 @@ export class BookScene {
     // 1. Advance spring turns & hover curl for every leaf first (paper turns faster than covers)
     for (let i = 0; i < totalLeaves; i++) {
       const leaf = this.leaves[i];
-      const stiffness = leaf.spec.isCover ? 24 : 44;
-      const damping = leaf.spec.isCover ? 9.6 : 11.6;
+      const stiffness = leaf.spec.isCover ? 28 : 58;
+      const damping = leaf.spec.isCover ? 10.4 : 14.2;
 
       if (Math.abs(leaf.targetTurn - leaf.turn) > 0.0004 || Math.abs(leaf.velocity) > 0.001) {
         const res = stepSpring(leaf.turn, leaf.targetTurn, leaf.velocity, stiffness, damping, dt);
@@ -1907,8 +2261,8 @@ export class BookScene {
       this.plushRig.headGroup.rotation.x = this.plushSquish * 0.22;
     }
 
-    // 4. Advance falling snow outside the cozy window, candle shimmer, miniature Troy & weather overlay
-    if (this.windowRoomRig || this.troyRig || this.weatherRig) {
+    // 4. Advance falling snow outside the cozy window, candle shimmer, miniature Troy, living pages & weather
+    if (this.windowRoomRig || this.troyRig || this.weatherRig || this.livingRig) {
       this.elapsedSec += dt;
       if (this.windowRoomRig) {
         this.windowRoomRig.setOwlCameraPosition(
@@ -1920,6 +2274,47 @@ export class BookScene {
       }
       this.troyRig?.update(this.elapsedSec, dt);
       this.weatherRig?.update(dt, this.elapsedSec);
+
+      if (this.livingRig) {
+        const leftIdx = Math.max(0, this.currentSpread - 1);
+        const rightIdx = Math.min(totalLeaves - 1, this.currentSpread);
+        const leftLeaf = this.leaves[leftIdx];
+        const rightLeaf = this.leaves[rightIdx];
+        const leftLeafTurn = leftLeaf?.turn ?? 1;
+        const rightLeafTurn = rightLeaf?.turn ?? 0;
+        const leftLeafHoverLift = leftLeaf?.hoverLift ?? 0;
+        const rightLeafHoverLift = rightLeaf?.hoverLift ?? 0;
+        const activeLeavesSettled =
+          this.currentSpread > 0 &&
+          this.currentSpread < totalLeaves &&
+          leftLeafTurn > 0.78 &&
+          rightLeafTurn < 0.22;
+        const leftPageTex = leftLeaf?.backMat.map ?? null;
+        const rightPageTex = rightLeaf?.frontMat.map ?? null;
+        const audioMetrics = this.livingMusic.sampleLiveAudioMetrics(dt, this.elapsedSec);
+        this.livingRig.update({
+          dt,
+          elapsedSec: this.elapsedSec,
+          spreadIndex: this.currentSpread,
+          totalLeaves,
+          openFactor,
+          leftLeafTurn,
+          rightLeafTurn,
+          leftLeafHoverLift,
+          rightLeafHoverLift,
+          activeLeavesSettled,
+          isPageAlive: this.pageAlive,
+          cinemaVariant: this.cinemaVariant,
+          leftPageTex,
+          rightPageTex,
+          audioMetrics,
+        });
+      }
+
+      if (this.hardware) {
+        this.ribbonSwayImpulse = THREE.MathUtils.damp(this.ribbonSwayImpulse, 0, 2.8, dt);
+        this.hardware.updateRibbonSway(this.elapsedSec, this.ribbonSwayImpulse);
+      }
       if (this.windowRoomRig) {
         const owlState = this.windowRoomRig.getOwlState();
         if (owlState !== this.lastOwlState) {
@@ -1961,7 +2356,19 @@ export class BookScene {
     return anyActive;
   }
 
+  private hasLeafOrCameraInFlight(): boolean {
+    if (this.cameraTransitionActive) return true;
+    for (let i = 0; i < this.leaves.length; i++) {
+      const leaf = this.leaves[i];
+      if (Math.abs(leaf.targetTurn - leaf.turn) > 0.002 || Math.abs(leaf.velocity) > 0.005) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private afterDraw(cb: () => void): void {
+    const settleDelayMs = this.hasLeafOrCameraInFlight() ? 45 : 140;
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (typeof gl.fenceSync === 'function') {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1976,12 +2383,12 @@ export class BookScene {
           this.frameId = window.setTimeout(poll, 8);
         } else {
           if (sync) gl.deleteSync(sync);
-          this.frameId = window.setTimeout(cb, 140);
+          this.frameId = window.setTimeout(cb, settleDelayMs);
         }
       };
       this.frameId = window.setTimeout(poll, 8);
     } else {
-      this.frameId = window.setTimeout(cb, 140);
+      this.frameId = window.setTimeout(cb, settleDelayMs);
     }
   }
 
@@ -1996,11 +2403,16 @@ export class BookScene {
       if (this.disposed) return;
       this.renderDirty = false;
       const rawDt = this.lastTickTime > 0 ? Math.max(0, (now - this.lastTickTime) / 1000) : 1 / 60;
-      const dt = Math.min(rawDt, 0.25);
+      const dt = Math.min(rawDt, 0.5);
       this.lastTickTime = now;
 
       const stillMoving = this.stepSimulation(dt, rawDt);
       this.renderer.render(this.scene, this.camera);
+      this.renderer.domElement.dataset.renderedSpread = String(this.currentSpread);
+      this.renderer.domElement.dataset.leavesSettled = this.hasLeafOrCameraInFlight() ? '0' : '1';
+      if (this.livingRig) {
+        this.renderer.domElement.dataset.livingPresence = this.livingRig.getPresence().toFixed(2);
+      }
 
       const done = () => {
         if (this.disposed) return;
@@ -2034,6 +2446,7 @@ export class BookScene {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundContextRestored);
 
     this.controls.dispose();
+    this.livingMusic.dispose();
     this.troyAudio.dispose();
     this.audio.dispose();
 
@@ -2045,8 +2458,11 @@ export class BookScene {
     this.windowRoomRig?.disposables.forEach((d) => d.dispose());
     this.troyRig?.disposables.forEach((d) => d.dispose());
     this.weatherRig?.disposables.forEach((d) => d.dispose());
-    this.linenBump?.dispose();
-    this.paperBump?.dispose();
+    this.livingRig?.disposables.forEach((d) => d.dispose());
+    if (this.bookPbr) {
+      Object.values(this.bookPbr).forEach((tex) => tex.dispose());
+    }
+    this.paperRimMat?.dispose();
 
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {

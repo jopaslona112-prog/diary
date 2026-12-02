@@ -476,38 +476,89 @@ export function createFaceTexture(
   if (spec.kind === 'front-cover') {
     drawPlumLinenBase(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, 101);
 
-    // Debossed spine groove near left edge
-    const hingeGrad = ctx.createLinearGradient(0, 0, 88, 0);
-    hingeGrad.addColorStop(0, 'rgba(14, 4, 20, 0.52)');
-    hingeGrad.addColorStop(0.45, 'rgba(14, 4, 20, 0.14)');
-    hingeGrad.addColorStop(0.52, 'rgba(255, 224, 255, 0.10)');
-    hingeGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    // Sculpted French hinge groove near left edge (shadow valley + catch-light ridge)
+    const hingeGrad = ctx.createLinearGradient(0, 0, 96, 0);
+    hingeGrad.addColorStop(0, 'rgba(12, 3, 18, 0.62)');
+    hingeGrad.addColorStop(0.38, 'rgba(14, 4, 22, 0.24)');
+    hingeGrad.addColorStop(0.47, 'rgba(8, 2, 14, 0.54)');
+    hingeGrad.addColorStop(0.54, 'rgba(255, 224, 255, 0.16)');
+    hingeGrad.addColorStop(0.68, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = hingeGrad;
-    ctx.fillRect(0, 0, 88, PAGE_CANVAS_H);
+    ctx.fillRect(0, 0, 96, PAGE_CANVAS_H);
 
-    // Subtle gold blind-stamped double frame
-    ctx.strokeStyle = 'rgba(218, 184, 114, 0.52)';
-    ctx.lineWidth = 3;
+    // Blind-stamped recess shadow + hot-stamped gold leaf double frame
+    ctx.strokeStyle = 'rgba(16, 4, 24, 0.55)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(88, 80, PAGE_CANVAS_W - 148, PAGE_CANVAS_H - 156);
+    ctx.strokeStyle = '#dfbe74';
+    ctx.lineWidth = 3.2;
     ctx.strokeRect(86, 78, PAGE_CANVAS_W - 148, PAGE_CANVAS_H - 156);
-    ctx.strokeStyle = 'rgba(218, 184, 114, 0.25)';
-    ctx.lineWidth = 1.5;
+
+    ctx.strokeStyle = 'rgba(223, 190, 116, 0.56)';
+    ctx.lineWidth = 1.8;
     ctx.strokeRect(102, 94, PAGE_CANVAS_W - 180, PAGE_CANVAS_H - 188);
 
-    // Hand-torn kraft paper cover plate taped onto the plum linen
+    // Subtle gold corner rosette accents
+    ctx.fillStyle = '#e4c57e';
+    for (const [cx, cy] of [
+      [102, 94],
+      [PAGE_CANVAS_W - 78, 94],
+      [102, PAGE_CANVAS_H - 94],
+      [PAGE_CANVAS_W - 78, PAGE_CANVAS_H - 94],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Hand-torn deckled kraft paper cover plate taped onto the plum linen
     ctx.save();
     ctx.translate(PAGE_CANVAS_W * 0.52, PAGE_CANVAS_H * 0.44);
     ctx.rotate(-0.018);
-    ctx.shadowColor = 'rgba(8, 2, 12, 0.45)';
+    ctx.shadowColor = 'rgba(8, 2, 12, 0.52)';
     ctx.shadowBlur = 24;
     ctx.shadowOffsetY = 10;
 
     const plateW = 650;
     const plateH = 440;
-    ctx.fillStyle = '#d6c19d';
-    ctx.fillRect(-plateW / 2, -plateH / 2, plateW, plateH);
+    const tearRand = seededRand(419);
+    const buildDeckledPath = (inset: number) => {
+      const hw = plateW * 0.5 - inset;
+      const hh = plateH * 0.5 - inset;
+      ctx.beginPath();
+      ctx.moveTo(-hw, -hh);
+      for (let x = -hw; x <= hw; x += 22) {
+        ctx.lineTo(x, -hh + (tearRand() - 0.5) * 6);
+      }
+      for (let y = -hh; y <= hh; y += 22) {
+        ctx.lineTo(hw + (tearRand() - 0.5) * 6, y);
+      }
+      for (let x = hw; x >= -hw; x -= 22) {
+        ctx.lineTo(x, hh + (tearRand() - 0.5) * 6);
+      }
+      for (let y = hh; y >= -hh; y -= 22) {
+        ctx.lineTo(-hw + (tearRand() - 0.5) * 6, y);
+      }
+      ctx.closePath();
+    };
 
-    // Subtle inner grid lines on the kraft plate
+    // Fibrous light torn paper pulp underlay
+    buildDeckledPath(-4);
+    ctx.fillStyle = '#e7dcc5';
+    ctx.fill();
+
+    // Main warm kraft plate with organic mottling
     ctx.shadowColor = 'transparent';
+    buildDeckledPath(1);
+    const plateGrad = ctx.createLinearGradient(-plateW * 0.5, -plateH * 0.5, plateW * 0.5, plateH * 0.5);
+    plateGrad.addColorStop(0, '#dcc7a3');
+    plateGrad.addColorStop(0.55, '#d4bc94');
+    plateGrad.addColorStop(1, '#c9af84');
+    ctx.fillStyle = plateGrad;
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
     ctx.strokeStyle = 'rgba(86, 62, 38, 0.14)';
     ctx.lineWidth = 1;
     for (let gx = -plateW / 2 + 28; gx < plateW / 2; gx += 28) {
@@ -522,11 +573,12 @@ export function createFaceTexture(
       ctx.lineTo(plateW / 2, gy);
       ctx.stroke();
     }
+    ctx.restore();
 
     // Inner dark ink border on label
     ctx.strokeStyle = 'rgba(48, 34, 24, 0.45)';
     ctx.lineWidth = 2;
-    ctx.strokeRect(-plateW / 2 + 20, -plateH / 2 + 20, plateW - 40, plateH - 40);
+    ctx.strokeRect(-plateW / 2 + 22, -plateH / 2 + 22, plateW - 44, plateH - 44);
 
     // Editorial title
     ctx.fillStyle = '#261a14';
@@ -549,17 +601,28 @@ export function createFaceTexture(
     drawWashiTape(ctx, PAGE_CANVAS_W * 0.28, PAGE_CANVAS_H * 0.28, 175, 42, -0.42, 'rgba(30, 28, 32, 0.78)');
     drawWashiTape(ctx, PAGE_CANVAS_W * 0.76, PAGE_CANVAS_H * 0.60, 175, 42, -0.36, 'rgba(154, 120, 74, 0.72)');
 
-    // Minimal moon-phase ornament near bottom (subtle echo of "Оборотень" spread)
+    // Sculpted moon-phase gold-foil medallions near bottom
     const moonY = PAGE_CANVAS_H * 0.80;
     const moonCx = PAGE_CANVAS_W * 0.52;
-    ctx.strokeStyle = 'rgba(224, 193, 128, 0.72)';
-    ctx.fillStyle = 'rgba(224, 193, 128, 0.72)';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#e5c67d';
+    ctx.fillStyle = '#e5c67d';
+    ctx.lineWidth = 2.6;
     for (let i = -2; i <= 2; i++) {
-      const mx = moonCx + i * 54;
+      const mx = moonCx + i * 56;
+      const r = 14;
       ctx.beginPath();
-      ctx.arc(mx, moonY, 13, 0, Math.PI * 2);
+      ctx.arc(mx, moonY, r, 0, Math.PI * 2);
       if (i === 0) {
+        ctx.fill();
+      } else if (i === -1) {
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(mx, moonY, r, -Math.PI / 2, Math.PI / 2);
+        ctx.fill();
+      } else if (i === 1) {
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(mx, moonY, r, Math.PI / 2, (Math.PI * 3) / 2);
         ctx.fill();
       } else {
         ctx.stroke();
@@ -571,17 +634,22 @@ export function createFaceTexture(
 
   if (spec.kind === 'back-cover') {
     drawPlumLinenBase(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, 202);
-    const hingeGrad = ctx.createLinearGradient(PAGE_CANVAS_W, 0, PAGE_CANVAS_W - 88, 0);
-    hingeGrad.addColorStop(0, 'rgba(14, 4, 20, 0.52)');
+    const hingeGrad = ctx.createLinearGradient(PAGE_CANVAS_W, 0, PAGE_CANVAS_W - 96, 0);
+    hingeGrad.addColorStop(0, 'rgba(12, 3, 18, 0.62)');
+    hingeGrad.addColorStop(0.45, 'rgba(10, 2, 16, 0.45)');
+    hingeGrad.addColorStop(0.55, 'rgba(255, 224, 255, 0.14)');
     hingeGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = hingeGrad;
-    ctx.fillRect(PAGE_CANVAS_W - 88, 0, 88, PAGE_CANVAS_H);
+    ctx.fillRect(PAGE_CANVAS_W - 96, 0, 96, PAGE_CANVAS_H);
 
-    ctx.strokeStyle = 'rgba(218, 184, 114, 0.36)';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(223, 190, 116, 0.54)';
+    ctx.lineWidth = 2.8;
     ctx.strokeRect(64, 78, PAGE_CANVAS_W - 148, PAGE_CANVAS_H - 156);
+    ctx.strokeStyle = 'rgba(223, 190, 116, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(80, 94, PAGE_CANVAS_W - 180, PAGE_CANVAS_H - 188);
 
-    ctx.fillStyle = 'rgba(226, 197, 135, 0.78)';
+    ctx.fillStyle = 'rgba(232, 202, 138, 0.85)';
     ctx.textAlign = 'center';
     ctx.font = '600 28px "Cormorant Garamond", Georgia, serif';
     ctx.fillText(spec.colophon, PAGE_CANVAS_W * 0.48, PAGE_CANVAS_H * 0.82);
@@ -592,15 +660,42 @@ export function createFaceTexture(
 
   if (spec.kind === 'endpaper-front') {
     drawPlumLinenBase(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, 303);
-    drawSpineShadow(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, 'right', 0.34);
 
-    // Pasted archival Ex-Libris card
+    // Authentic bookcloth turn-in margin framing a recessed dark-plum archival pastedown sheet
+    const margin = 46;
+    ctx.save();
+    ctx.fillStyle = 'rgba(16, 5, 24, 0.36)';
+    ctx.fillRect(margin - 2, margin - 2, PAGE_CANVAS_W - margin + 2, PAGE_CANVAS_H - margin * 2 + 4);
+    const pasteGrad = ctx.createLinearGradient(margin, margin, PAGE_CANVAS_W, PAGE_CANVAS_H - margin);
+    pasteGrad.addColorStop(0, '#481d60');
+    pasteGrad.addColorStop(0.5, '#3e1754');
+    pasteGrad.addColorStop(1, '#311145');
+    ctx.fillStyle = pasteGrad;
+    ctx.fillRect(margin, margin, PAGE_CANVAS_W - margin, PAGE_CANVAS_H - margin * 2);
+    ctx.strokeStyle = 'rgba(232, 202, 148, 0.16)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(margin + 2, margin + 2, PAGE_CANVAS_W - margin - 4, PAGE_CANVAS_H - margin * 2 - 4);
+    ctx.restore();
+
+    // Cloth hinge reinforcement strip along spine edge (right side of front endpaper)
+    const clothHinge = ctx.createLinearGradient(PAGE_CANVAS_W - 58, 0, PAGE_CANVAS_W, 0);
+    clothHinge.addColorStop(0, 'rgba(20, 6, 30, 0)');
+    clothHinge.addColorStop(0.28, 'rgba(255, 224, 255, 0.08)');
+    clothHinge.addColorStop(0.65, 'rgba(14, 4, 22, 0.42)');
+    clothHinge.addColorStop(1, 'rgba(8, 2, 12, 0.65)');
+    ctx.fillStyle = clothHinge;
+    ctx.fillRect(PAGE_CANVAS_W - 58, 0, 58, PAGE_CANVAS_H);
+
+    drawSpineShadow(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, 'right', 0.36);
+
+    // Pasted archival Ex-Libris card with subtle deckled shadow
     const cx = PAGE_CANVAS_W * 0.48;
     const cy = PAGE_CANVAS_H * 0.48;
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-    ctx.shadowBlur = 18;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+    ctx.shadowBlur = 20;
+    ctx.shadowOffsetY = 6;
     ctx.fillStyle = '#efe7d8';
     ctx.fillRect(-230, -165, 460, 330);
     ctx.shadowColor = 'transparent';
@@ -608,6 +703,9 @@ export function createFaceTexture(
     ctx.strokeStyle = 'rgba(64, 34, 80, 0.55)';
     ctx.lineWidth = 2;
     ctx.strokeRect(-210, -145, 420, 290);
+    ctx.strokeStyle = 'rgba(64, 34, 80, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-200, -135, 400, 270);
 
     ctx.fillStyle = '#4b2061';
     ctx.textAlign = 'center';

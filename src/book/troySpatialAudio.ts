@@ -1,6 +1,11 @@
 import { generateBattlefieldCombatants, type ClashPointSpec } from './troyBattleEffectsMath';
 import { TROY_DIORAMA_PLACEMENT } from './troyDioramaMath';
 import {
+  DEFAULT_AUDIO_VOLUME,
+  clampAudioVolume,
+  computePerceptualAudioGain,
+} from './paperAudioMath';
+import {
   TROY_AUDIO_CONFIG,
   computeDioramaSpatialAudioParams,
   computeSpatialStereoPan,
@@ -31,6 +36,7 @@ export class TroyBattleSpatialAudio {
   private thudNoiseBuffer: AudioBuffer | null = null;
 
   private enabled = true;
+  private masterVolume = DEFAULT_AUDIO_VOLUME;
   private disposed = false;
   private prevElapsedSec = 0;
   private lastClashSoundTime = -1;
@@ -47,6 +53,13 @@ export class TroyBattleSpatialAudio {
     if (!enabled && this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
       this.lastProximityState = 'muted';
+    }
+  }
+
+  public setVolume(volume: number): void {
+    this.masterVolume = clampAudioVolume(volume);
+    if (this.masterGain && this.ctx && (!this.enabled || this.masterVolume <= 0.0005)) {
+      this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
     }
   }
 
@@ -202,7 +215,8 @@ export class TroyBattleSpatialAudio {
 
     const now = ctx.currentTime;
     // Keep overall diorama mix intimate, cozy, and tastefully muffled even up close
-    const targetGain = params.masterGain * 0.44;
+    const volGain = computePerceptualAudioGain(this.masterVolume, this.enabled);
+    const targetGain = params.masterGain * 0.44 * volGain;
     this.masterGain.gain.setTargetAtTime(targetGain, now, 0.08);
     this.muffleFilter.frequency.setTargetAtTime(params.muffleCutoffHz, now, 0.08);
     if (this.bedPanner) {
@@ -210,7 +224,7 @@ export class TroyBattleSpatialAudio {
     }
 
     // Do not schedule individual synth events when camera is out of earshot or muted
-    if (params.masterGain < 0.018) {
+    if (params.masterGain < 0.018 || volGain <= 0.0005) {
       return params;
     }
 

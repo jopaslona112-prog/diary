@@ -233,19 +233,25 @@ export function evaluatePageCurlVertex(
   const x = r * cosA - normalOffset * sinA * (1 - restWeight * 0.85);
   const y = r * sinA + normalOffset * (restWeight + (1 - restWeight) * Math.abs(cosA)) + hoverCurl;
 
-  // Approximate surface normal via finite difference along u (fast, stable, smooth lighting)
+  // Exact 3D surface normal via (dP/du) x (dP/dv) finite differences so lifted corners pitch & roll accurately
   const du = 0.004;
   const u2 = Math.min(1, u + du);
   const u1 = Math.max(0, u - du);
-  const span = u2 - u1;
+  const spanU = Math.max(1e-5, u2 - u1);
 
-  const evalSimple = (uu: number): [number, number] => {
-    const bLag = -0.52 * turnWave * Math.pow(uu, 1.45) + cornerLead * Math.pow(uu, 1.3);
+  const dv = 0.004;
+  const v2 = Math.min(1, v + dv);
+  const v1 = Math.max(0, v - dv);
+  const spanV = Math.max(1e-5, v2 - v1);
+
+  const evalSimple = (uu: number, vv: number): [number, number] => {
+    const cLead = (1 - vv) * 0.16 * turnWave;
+    const bLag = -0.52 * turnWave * Math.pow(uu, 1.45) + cLead * Math.pow(uu, 1.3);
     const lAng = Math.max(0, Math.min(Math.PI, baseAngle + bLag));
     const rr = uu * pageWidth;
     const gA = open * restWeight * 0.082 * Math.sin(Math.pow(uu, 0.72) * Math.PI) * (1 - 0.35 * uu);
     const tB = turnWave * 0.15 * Math.sin(uu * Math.PI);
-    const hC = open * hoverLift * restWeight * 0.14 * Math.pow(uu, 2.2) * (0.45 + 0.55 * (1 - v));
+    const hC = open * hoverLift * restWeight * 0.14 * Math.pow(uu, 2.2) * (0.45 + 0.55 * (1 - vv));
     const nOff = gA + tB;
     const c = Math.cos(lAng);
     const s = Math.sin(lAng);
@@ -254,17 +260,26 @@ export function evaluatePageCurlVertex(
     return [px, py];
   };
 
-  const [x1, y1] = evalSimple(u1);
-  const [x2, y2] = evalSimple(u2);
-  const tx = (x2 - x1) / span;
-  const ty = (y2 - y1) / span;
-  let nx = -ty;
-  let ny = tx;
-  const nLen = Math.hypot(nx, ny) || 1;
+  const [x1, y1] = evalSimple(u1, v);
+  const [x2, y2] = evalSimple(u2, v);
+  const tx = (x2 - x1) / spanU;
+  const ty = (y2 - y1) / spanU;
+
+  const [xv1, yv1] = evalSimple(u, v1);
+  const [xv2, yv2] = evalSimple(u, v2);
+  const vx = (xv2 - xv1) / spanV;
+  const vy = (yv2 - yv1) / spanV;
+  const vz = -pageHeight;
+
+  let nx = ty * vz;
+  let ny = -tx * vz;
+  let nz = tx * vy - ty * vx;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
   nx /= nLen;
   ny /= nLen;
+  nz /= nLen;
 
-  return { x, y, z, nx, ny, nz: 0 };
+  return { x, y, z, nx, ny, nz };
 }
 
 /**
@@ -278,7 +293,7 @@ export function stepSpring(
   damping: number,
   dt: number,
 ): SpringResult {
-  const clampedDt = Math.min(Math.max(dt, 0), 0.25);
+  const clampedDt = Math.min(Math.max(dt, 0), 0.55);
   const steps = Math.max(1, Math.ceil(clampedDt / 0.016));
   const subDt = clampedDt / steps;
 

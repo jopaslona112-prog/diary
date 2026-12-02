@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clampAudioVolume,
   computePageRustleSchedule,
+  computePerceptualAudioGain,
+  DEFAULT_AUDIO_VOLUME,
   generateMuffledPaperRustleSamples,
   PAPER_RUSTLE_LIMITS,
 } from './paperAudioMath';
@@ -82,3 +85,22 @@ test('generateMuffledPaperRustleSamples outputs click-free, zero-DC, bounded org
   assert.ok(Math.abs(paperA[0]) < 0.01 && Math.abs(paperA[paperA.length - 1]) < 0.01, 'Edges must be click-free');
   assert.ok(diffEnergy / paperA.length > 0.01, 'Different seeds must yield distinct organic rustle textures');
 });
+
+test('clampAudioVolume and computePerceptualAudioGain provide bounded, monotonic perceptual volume scaling', () => {
+  assert.equal(clampAudioVolume(-0.4), 0);
+  assert.equal(clampAudioVolume(1.8), 1);
+  assert.equal(clampAudioVolume(Number.NaN), DEFAULT_AUDIO_VOLUME);
+  assert.equal(clampAudioVolume(0.42), 0.42);
+
+  assert.equal(computePerceptualAudioGain(0.8, false), 0);
+  assert.equal(computePerceptualAudioGain(0, true), 0);
+  assert.equal(computePerceptualAudioGain(1, true), 1);
+
+  const g25 = computePerceptualAudioGain(0.25, true);
+  const g50 = computePerceptualAudioGain(0.5, true);
+  const g75 = computePerceptualAudioGain(0.75, true);
+  assert.ok(g25 > 0 && g25 < g50 && g50 < g75 && g75 < 1);
+  // Concave perceptual curve (pow 1.65) keeps mid-slider quieter than linear 0.5
+  assert.ok(g50 < 0.4, `Expected perceptual mid-volume gain < 0.4, got ${g50}`);
+});
+

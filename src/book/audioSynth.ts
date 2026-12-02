@@ -1,5 +1,8 @@
 import {
+  DEFAULT_AUDIO_VOLUME,
+  clampAudioVolume,
   computePageRustleSchedule,
+  computePerceptualAudioGain,
   generateMuffledPaperRustleSamples,
   type PageRustleOptions,
   type PageRustleVoiceProfile,
@@ -17,7 +20,9 @@ const COVER_POOL_SIZE = 2;
  */
 export class PaperAudioSynth {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
   private enabled = true;
+  private volume = DEFAULT_AUDIO_VOLUME;
   private paperBuffers: AudioBuffer[] = [];
   private coverBuffers: AudioBuffer[] = [];
   private variationCounter = 0;
@@ -34,10 +39,32 @@ export class PaperAudioSynth {
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
+    this.syncMasterGain();
   }
 
   public isEnabled(): boolean {
     return this.enabled;
+  }
+
+  public setVolume(volume: number): void {
+    this.volume = clampAudioVolume(volume);
+    this.syncMasterGain();
+  }
+
+  public getVolume(): number {
+    return this.volume;
+  }
+
+  private syncMasterGain(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const target = computePerceptualAudioGain(this.volume, this.enabled);
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setTargetAtTime(target, now, 0.025);
+  }
+
+  private getOutputNode(ctx: AudioContext): AudioNode {
+    return this.masterGain ?? ctx.destination;
   }
 
   public unlock(): AudioContext | null {
@@ -60,6 +87,12 @@ export class PaperAudioSynth {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.setValueAtTime(
+        computePerceptualAudioGain(this.volume, this.enabled),
+        this.ctx.currentTime,
+      );
+      this.masterGain.connect(this.ctx.destination);
       this.warmBufferPools(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
@@ -138,7 +171,7 @@ export class PaperAudioSynth {
       lowpass.connect(gain);
     }
 
-    gain.connect(ctx.destination);
+    gain.connect(this.getOutputNode(ctx));
     source.start(startTime);
     source.stop(endTime + 0.025);
 
@@ -163,7 +196,7 @@ export class PaperAudioSynth {
 
       osc.connect(settleLp);
       settleLp.connect(settleGain);
-      settleGain.connect(ctx.destination);
+      settleGain.connect(this.getOutputNode(ctx));
 
       osc.start(settleStart);
       osc.stop(settleStart + settleDur + 0.015);
@@ -239,7 +272,7 @@ export class PaperAudioSynth {
 
       source.connect(lp);
       lp.connect(gain);
-      gain.connect(activeCtx.destination);
+      gain.connect(this.getOutputNode(activeCtx));
       source.start(now);
       source.stop(now + dur + 0.02);
     };
@@ -306,7 +339,7 @@ export class PaperAudioSynth {
         overtone.connect(overtoneGain);
         overtoneGain.connect(lp);
         lp.connect(env);
-        env.connect(activeCtx.destination);
+        env.connect(this.getOutputNode(activeCtx));
 
         osc.start(t0);
         overtone.start(t0);
@@ -341,7 +374,7 @@ export class PaperAudioSynth {
 
           src.connect(lp);
           lp.connect(gain);
-          gain.connect(activeCtx.destination);
+          gain.connect(this.getOutputNode(activeCtx));
           src.start(t0);
           src.stop(t0 + dur + 0.02);
         }
@@ -389,7 +422,7 @@ export class PaperAudioSynth {
 
       src.connect(lp);
       lp.connect(gain);
-      gain.connect(activeCtx.destination);
+      gain.connect(this.getOutputNode(activeCtx));
       src.start(t0);
       src.stop(t0 + dur + 0.02);
     }
@@ -422,7 +455,7 @@ export class PaperAudioSynth {
       master.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
       lp.connect(master);
-      master.connect(activeCtx.destination);
+      master.connect(this.getOutputNode(activeCtx));
 
       for (let i = 0; i < freqs.length; i++) {
         const osc = activeCtx.createOscillator();
@@ -490,7 +523,7 @@ export class PaperAudioSynth {
 
       purrOsc.connect(purrLp);
       purrLp.connect(purrGain);
-      purrGain.connect(activeCtx.destination);
+      purrGain.connect(this.getOutputNode(activeCtx));
 
       purrOsc.start(now);
       lfo.start(now);
@@ -509,7 +542,7 @@ export class PaperAudioSynth {
         cg.gain.linearRampToValueAtTime(0.046, t0 + 0.015);
         cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.42);
         chime.connect(cg);
-        cg.connect(activeCtx.destination);
+        cg.connect(this.getOutputNode(activeCtx));
         chime.start(t0);
         chime.stop(t0 + 0.45);
       }
@@ -529,6 +562,14 @@ export class PaperAudioSynth {
   public dispose(): void {
     this.paperBuffers = [];
     this.coverBuffers = [];
+    if (this.masterGain) {
+      try {
+        this.masterGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.masterGain = null;
+    }
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
