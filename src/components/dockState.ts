@@ -17,6 +17,7 @@ export const DESKTOP_CAMERA_PRESETS: readonly CameraPresetOption[] = [
   { id: 'moon', label: 'Луна', group: 'room' },
   { id: 'troy', label: 'Троя', group: 'room' },
   { id: 'plush', label: 'Фигурка', group: 'room' },
+  { id: 'snowglobe', label: 'Шар', group: 'room' },
   { id: 'frame', label: 'Рамка', group: 'room' },
 ];
 
@@ -29,6 +30,7 @@ export const MOBILE_CAMERA_PRESETS: readonly CameraPresetOption[] = [
   { id: 'moon', label: 'Луна', group: 'room' },
   { id: 'troy', label: 'Троя', group: 'room' },
   { id: 'plush', label: 'Фигурка', group: 'room' },
+  { id: 'snowglobe', label: 'Шар', group: 'room' },
   { id: 'frame', label: 'Рамка', group: 'room' },
 ];
 

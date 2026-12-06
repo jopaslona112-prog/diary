@@ -559,6 +559,136 @@ export class PaperAudioSynth {
     return true;
   }
 
+  /**
+   * Soft powdery snow pack crunch when sculpting a snowball inside the snow globe.
+   */
+  public playSnowCrunch(): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const trigger = (activeCtx: AudioContext) => {
+      const now = activeCtx.currentTime + 0.005;
+      const dur = 0.16;
+      const len = Math.floor(activeCtx.sampleRate * dur);
+      const buf = activeCtx.createBuffer(1, len, activeCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.sin((i / len) * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * env * env;
+      }
+      const src = activeCtx.createBufferSource();
+      src.buffer = buf;
+
+      const bp = activeCtx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1450, now);
+      bp.frequency.exponentialRampToValueAtTime(680, now + dur);
+      bp.Q.setValueAtTime(1.1, now);
+
+      const g = activeCtx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.getOutputNode(activeCtx));
+      src.start(now);
+      src.stop(now + dur + 0.02);
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => trigger(ctx)).catch(() => {});
+    } else {
+      trigger(ctx);
+    }
+    return true;
+  }
+
+  /**
+   * Delicate glass-ornament celesta chime when decorating the Christmas tree.
+   */
+  public playOrnamentChime(pitchVariant = 0): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const scale = [783.99, 880.0, 987.77, 1046.5, 1174.66, 1318.51];
+    const baseHz = scale[Math.abs(pitchVariant) % scale.length];
+
+    const trigger = (activeCtx: AudioContext) => {
+      const now = activeCtx.currentTime + 0.005;
+      const osc = activeCtx.createOscillator();
+      const overtone = activeCtx.createOscillator();
+      const g = activeCtx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(baseHz, now);
+      overtone.type = 'triangle';
+      overtone.frequency.setValueAtTime(baseHz * 2.0, now);
+
+      const overGain = activeCtx.createGain();
+      overGain.gain.setValueAtTime(0.22, now);
+
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.055, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+
+      osc.connect(g);
+      overtone.connect(overGain);
+      overGain.connect(g);
+      g.connect(this.getOutputNode(activeCtx));
+
+      osc.start(now);
+      overtone.start(now);
+      osc.stop(now + 0.45);
+      overtone.stop(now + 0.45);
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => trigger(ctx)).catch(() => {});
+    } else {
+      trigger(ctx);
+    }
+    return true;
+  }
+
+  /**
+   * Crystalline wintry shimmer chord when stepping into or returning from the glass snow globe.
+   */
+  public playGlobePortal(entering: boolean): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const notes = entering ? [523.25, 659.25, 783.99, 1046.5] : [783.99, 659.25, 523.25];
+    const trigger = (activeCtx: AudioContext) => {
+      const now = activeCtx.currentTime + 0.01;
+      notes.forEach((hz, idx) => {
+        const t0 = now + idx * 0.055;
+        const osc = activeCtx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(hz, t0);
+        const g = activeCtx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(0.042, t0 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.56);
+        osc.connect(g);
+        g.connect(this.getOutputNode(activeCtx));
+        osc.start(t0);
+        osc.stop(t0 + 0.6);
+      });
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => trigger(ctx)).catch(() => {});
+    } else {
+      trigger(ctx);
+    }
+    return true;
+  }
+
   public dispose(): void {
     this.paperBuffers = [];
     this.coverBuffers = [];

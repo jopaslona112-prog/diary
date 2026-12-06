@@ -349,7 +349,10 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       key={opt.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => onCameraPreset(opt.id)}
+                      onClick={() => {
+                        onCameraPreset(opt.id);
+                        setActivePopover('none');
+                      }}
                       className={`h-9 px-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#d6b062] ${
                         active
                           ? 'bg-[#3a2a1e] text-[#fbf0db] border border-[#d6b062]/50'
@@ -375,7 +378,10 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       key={opt.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => onCameraPreset(opt.id)}
+                      onClick={() => {
+                        onCameraPreset(opt.id);
+                        setActivePopover('none');
+                      }}
                       className={`h-9 px-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#d6b062] ${
                         active
                           ? 'bg-[#3a2a1e] text-[#fbf0db] border border-[#d6b062]/50'

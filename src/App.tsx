@@ -20,8 +20,29 @@ import {
 } from './book/customStorage';
 import { AddContentModal } from './components/AddContentModal';
 import { ControlDock } from './components/ControlDock';
+import { SnowGlobeStudioHud } from './components/SnowGlobeStudioHud';
 import { resolveLivingSpreadProfile } from './book/livingPagesMath';
 import { clampAudioVolume, DEFAULT_AUDIO_VOLUME } from './book/paperAudioMath';
+import {
+  MAX_TREE_ORNAMENTS,
+  ORNAMENT_PALETTE,
+  generateBalancedOrnamentSlot,
+  loadSnowGlobeState,
+  type OrnamentKind,
+  type SnowGlobeState,
+  type SnowmanAccessoryId,
+  type SnowmanArmsId,
+  type SnowmanEyesId,
+  type SnowmanHatId,
+  type SnowmanNoseId,
+  type SnowmanScarfId,
+  type SnowmanStage,
+  type TreeBeadsId,
+  type TreeGarlandId,
+  type TreeSkirtId,
+  type TreeStage,
+  type TreeTopperId,
+} from './book/snowGlobeMath';
 
 const INITIAL_SPREAD = 2; // Start open on the cinema diary spread («Мне не больно» & «Служебный роман»)
 const VOLUME_STORAGE_KEY = 'diary-master-volume';
@@ -89,6 +110,13 @@ export default function App() {
   const [livingMusicSteps, setLivingMusicSteps] = useState<number>(0);
   const [livingAudioSource, setLivingAudioSource] = useState<LivingAudioSourceMode>('silent');
   const [spotifyEmbedOpen, setSpotifyEmbedOpen] = useState<boolean>(false);
+  const [snowGlobeOpen, setSnowGlobeOpen] = useState<boolean>(false);
+  const [snowGlobeState, setSnowGlobeState] = useState<SnowGlobeState>(() => loadSnowGlobeState());
+  const [snowGlobeTab, setSnowGlobeTab] = useState<'tree' | 'snowman'>('tree');
+  const [ornamentToolMode, setOrnamentToolMode] = useState<'place' | 'remove'>('place');
+  const [ornamentKind, setOrnamentKind] = useState<OrnamentKind>('bauble');
+  const [ornamentColor, setOrnamentColor] = useState<string>(ORNAMENT_PALETTE[0].hex);
+  const ornamentSeqRef = useRef<number>(0);
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -169,6 +197,15 @@ export default function App() {
       },
       onPageAudioPlay: (count) => {
         setPageAudioCount(count);
+      },
+      onSnowGlobeModeChange: (open) => {
+        setSnowGlobeOpen(open);
+      },
+      onSnowGlobeStateChange: (nextState) => {
+        setSnowGlobeState(nextState);
+      },
+      onSnowGlobeFocusTab: (tab) => {
+        setSnowGlobeTab(tab);
       },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
@@ -301,12 +338,259 @@ export default function App() {
     }
   }, []);
 
+  const handleEnterSnowGlobe = useCallback(() => {
+    sceneRef.current?.enterSnowGlobe();
+  }, []);
+
+  const handleExitSnowGlobe = useCallback(() => {
+    sceneRef.current?.exitSnowGlobe(true);
+  }, []);
+
+  const commitSnowGlobeUpdate = useCallback(
+    (
+      updater: (prev: SnowGlobeState) => SnowGlobeState,
+      options?: { playSound?: 'none' | 'snow' | 'chime'; bounceSnowman?: boolean; scoopMound?: boolean },
+    ) => {
+      setSnowGlobeState((prev) => {
+        const next = updater(prev);
+        sceneRef.current?.updateSnowGlobeState(next, options);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleChangeOrnamentToolMode = useCallback((mode: 'place' | 'remove') => {
+    setOrnamentToolMode(mode);
+    sceneRef.current?.setOrnamentToolMode(mode);
+  }, []);
+
+  const handleSelectOrnamentBrush = useCallback((kind: OrnamentKind, color: string) => {
+    setOrnamentKind(kind);
+    setOrnamentColor(color);
+    sceneRef.current?.setOrnamentBrush(kind, color);
+  }, []);
+
+  const handleSetTreeStage = useCallback(
+    (stage: TreeStage) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, tree: { ...prev.tree, stage } }),
+        { playSound: 'chime' },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetTreeSkirt = useCallback(
+    (skirt: TreeSkirtId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, tree: { ...prev.tree, skirt } }),
+        { playSound: 'snow' },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleAddAutoOrnament = useCallback(() => {
+    commitSnowGlobeUpdate(
+      (prev) => {
+        if (prev.tree.stage === 0 || prev.tree.ornaments.length >= MAX_TREE_ORNAMENTS) return prev;
+        const seq = ++ornamentSeqRef.current;
+        const slot = generateBalancedOrnamentSlot(prev.tree.ornaments, prev.tree.ornaments.length + seq);
+        return {
+          ...prev,
+          tree: {
+            ...prev.tree,
+            ornaments: [
+              ...prev.tree.ornaments,
+              {
+                id: `hud-orn-${Date.now()}-${seq}`,
+                kind: ornamentKind,
+                color: ornamentColor,
+                heightNorm: slot.heightNorm,
+                angleRad: slot.angleRad,
+                scale: 0.96 + (seq % 3) * 0.07,
+              },
+            ],
+          },
+        };
+      },
+      { playSound: 'chime' },
+    );
+  }, [commitSnowGlobeUpdate, ornamentColor, ornamentKind]);
+
+  const handleUndoOrnament = useCallback(() => {
+    commitSnowGlobeUpdate(
+      (prev) => ({
+        ...prev,
+        tree: { ...prev.tree, ornaments: prev.tree.ornaments.slice(0, -1) },
+      }),
+      { playSound: 'none' },
+    );
+  }, [commitSnowGlobeUpdate]);
+
+  const handleClearOrnaments = useCallback(() => {
+    commitSnowGlobeUpdate(
+      (prev) => ({ ...prev, tree: { ...prev.tree, ornaments: [] } }),
+      { playSound: 'none' },
+    );
+  }, [commitSnowGlobeUpdate]);
+
+  const handleSetTopper = useCallback(
+    (topper: TreeTopperId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, tree: { ...prev.tree, topper } }),
+        { playSound: 'chime' },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetGarland = useCallback(
+    (garland: TreeGarlandId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, tree: { ...prev.tree, garland } }),
+        { playSound: 'chime' },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetBeads = useCallback(
+    (beads: TreeBeadsId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, tree: { ...prev.tree, beads } }),
+        { playSound: 'chime' },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleToggleSnowDusting = useCallback(() => {
+    commitSnowGlobeUpdate(
+      (prev) => ({ ...prev, tree: { ...prev.tree, snowDusting: !prev.tree.snowDusting } }),
+      { playSound: 'snow' },
+    );
+  }, [commitSnowGlobeUpdate]);
+
+  const handleToggleGifts = useCallback(() => {
+    commitSnowGlobeUpdate(
+      (prev) => ({ ...prev, tree: { ...prev.tree, gifts: !prev.tree.gifts } }),
+      { playSound: 'chime' },
+    );
+  }, [commitSnowGlobeUpdate]);
+
+  const handleSetSnowmanStage = useCallback(
+    (stage: SnowmanStage) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, stage } }),
+        { playSound: 'snow', scoopMound: stage > 0, bounceSnowman: stage > 0 },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetSnowmanHat = useCallback(
+    (hat: SnowmanHatId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, hat } }),
+        { playSound: 'snow', bounceSnowman: true },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetSnowmanHatColor = useCallback(
+    (hatColor: string) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, hatColor } }),
+        { playSound: 'none' },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetSnowmanScarf = useCallback(
+    (scarf: SnowmanScarfId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, scarf } }),
+        { playSound: 'snow', bounceSnowman: true },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetSnowmanNose = useCallback(
+    (nose: SnowmanNoseId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, nose } }),
+        { playSound: 'snow', bounceSnowman: true },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetSnowmanEyes = useCallback(
+    (eyes: SnowmanEyesId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, eyes } }),
+        { playSound: 'snow', bounceSnowman: true },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetSnowmanArms = useCallback(
+    (arms: SnowmanArmsId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, arms } }),
+        { playSound: 'snow', bounceSnowman: true },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetSnowmanAccessory = useCallback(
+    (accessory: SnowmanAccessoryId) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, accessory } }),
+        { playSound: 'chime', bounceSnowman: true },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleSetSnowmanButtonColor = useCallback(
+    (buttonColor: string) => {
+      commitSnowGlobeUpdate(
+        (prev) => ({ ...prev, snowman: { ...prev.snowman, buttonColor } }),
+        { playSound: 'none' },
+      );
+    },
+    [commitSnowGlobeUpdate],
+  );
+
+  const handleToggleRosyCheeks = useCallback(() => {
+    commitSnowGlobeUpdate(
+      (prev) => ({ ...prev, snowman: { ...prev.snowman, rosyCheeks: !prev.snowman.rosyCheeks } }),
+      { playSound: 'none' },
+    );
+  }, [commitSnowGlobeUpdate]);
+
   // Global keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (addModalOpen) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      if (snowGlobeOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          handleExitSnowGlobe();
+        }
+        return;
+      }
 
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
@@ -355,7 +639,15 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [addModalOpen, handleCameraPreset, handleToggleCurtains, handleTogglePageAlive, leaves.length]);
+  }, [
+    addModalOpen,
+    handleCameraPreset,
+    handleExitSnowGlobe,
+    handleToggleCurtains,
+    handleTogglePageAlive,
+    leaves.length,
+    snowGlobeOpen,
+  ]);
 
   return (
     <main
@@ -389,6 +681,15 @@ export default function App() {
       data-living-music-steps={livingMusicSteps}
       data-page-audio-count={pageAudioCount}
       data-curtains={curtainsClosed ? 'closed' : 'open'}
+      data-snowglobe-open={String(snowGlobeOpen)}
+      data-snowglobe-tool={ornamentToolMode}
+      data-snowglobe-tree-stage={snowGlobeState.tree.stage}
+      data-snowglobe-ornaments={snowGlobeState.tree.ornaments.length}
+      data-snowglobe-topper={snowGlobeState.tree.topper}
+      data-snowglobe-garland={snowGlobeState.tree.garland}
+      data-snowglobe-beads={snowGlobeState.tree.beads}
+      data-snowglobe-snowman-stage={snowGlobeState.snowman.stage}
+      data-snowglobe-hat={snowGlobeState.snowman.hat}
       data-hud-collapsed={String(hudCollapsed)}
     >
       {/* Dedicated isolated WebGL canvas mount */}
@@ -410,7 +711,8 @@ export default function App() {
         }}
       />
 
-      {/* Minimal Top-Left Editorial Title (clean, zero clutter) */}
+      {/* Minimal Top-Left Editorial Title (hidden while inside the snow globe alcove) */}
+      {!snowGlobeOpen && (
       <header
         className={`fixed top-0 left-0 right-0 z-10 pointer-events-none px-3.5 sm:px-5 pb-3 bg-gradient-to-b from-[#120c08]/85 via-[#120c08]/42 to-transparent transition-opacity duration-200 ${
           hudCollapsed ? 'opacity-0' : 'opacity-100'
@@ -456,6 +758,7 @@ export default function App() {
           )}
         </p>
       </header>
+      )}
 
       {/* Subtle WebGL Context Lost Notice */}
       {contextLost && (
@@ -474,38 +777,85 @@ export default function App() {
         </div>
       )}
 
-      {/* Collapsible Unified Bottom Control Dock */}
-      <ControlDock
-        currentSpread={currentSpread}
-        spreadMetas={spreadMetas}
-        cameraPreset={cameraPreset}
-        lightingMood={lightingMood}
-        weatherMode={weatherMode}
-        curtainsClosed={curtainsClosed}
-        audioEnabled={audioEnabled}
-        audioVolume={audioVolume}
-        pageAlive={pageAlive}
-        hasSpotifyOnSpread={Boolean(livingProfile?.hasSpotifyCode)}
-        spotifyEmbedUrl={livingProfile?.spotifyEmbedUrl ?? null}
-        spotifyEmbedOpen={spotifyEmbedOpen}
-        collapsed={hudCollapsed}
-        showAddPage={canEditPages}
-        onSelectSpread={handleSelectSpread}
-        onPrev={handlePrev}
-        onNext={handleNext}
-        onTogglePageAlive={handleTogglePageAlive}
-        onToggleSpotifyEmbed={handleToggleSpotifyEmbed}
-        onCameraPreset={handleCameraPreset}
-        onLightingMood={handleLightingMood}
-        onWeatherMode={handleWeatherMode}
-        onToggleCurtains={handleToggleCurtains}
-        onToggleAudio={handleToggleAudio}
-        onVolumeChange={handleVolumeChange}
-        onToggleCollapsed={() => setHudCollapsed((prev) => !prev)}
-        onOpenAddModal={() => {
-          if (canEditPages) setAddModalOpen(true);
-        }}
-      />
+      {/* Contextual Enter Action when Inspecting the Desk Snow Globe Close-Up */}
+      {!snowGlobeOpen && cameraPreset === 'snowglobe' && !hudCollapsed && (
+        <div className="fixed inset-x-0 bottom-[5.25rem] z-20 pointer-events-none flex justify-center px-4">
+          <button
+            type="button"
+            onClick={handleEnterSnowGlobe}
+            className="pointer-events-auto h-9 px-4 rounded-md bg-[#18120e]/95 border border-[#d4ad5a]/65 text-[#f7eedf] hover:bg-[#2a2018] text-xs font-medium tracking-wide shadow-[0_10px_28px_rgba(6,4,3,0.68)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#d4ad5a]"
+          >
+            Войти в снежный шар
+          </button>
+        </div>
+      )}
+
+      {/* Snow Globe Alcove Customization Studio vs Desk Book Control Dock */}
+      {snowGlobeOpen ? (
+        <SnowGlobeStudioHud
+          state={snowGlobeState}
+          activeTab={snowGlobeTab}
+          ornamentToolMode={ornamentToolMode}
+          selectedOrnamentKind={ornamentKind}
+          selectedOrnamentColor={ornamentColor}
+          onChangeTab={setSnowGlobeTab}
+          onChangeOrnamentToolMode={handleChangeOrnamentToolMode}
+          onSelectOrnamentBrush={handleSelectOrnamentBrush}
+          onSetTreeStage={handleSetTreeStage}
+          onSetTreeSkirt={handleSetTreeSkirt}
+          onAddAutoOrnament={handleAddAutoOrnament}
+          onUndoOrnament={handleUndoOrnament}
+          onClearOrnaments={handleClearOrnaments}
+          onSetTopper={handleSetTopper}
+          onSetGarland={handleSetGarland}
+          onSetBeads={handleSetBeads}
+          onToggleSnowDusting={handleToggleSnowDusting}
+          onToggleGifts={handleToggleGifts}
+          onSetSnowmanStage={handleSetSnowmanStage}
+          onSetSnowmanHat={handleSetSnowmanHat}
+          onSetSnowmanHatColor={handleSetSnowmanHatColor}
+          onSetSnowmanScarf={handleSetSnowmanScarf}
+          onSetSnowmanNose={handleSetSnowmanNose}
+          onSetSnowmanEyes={handleSetSnowmanEyes}
+          onSetSnowmanArms={handleSetSnowmanArms}
+          onSetSnowmanAccessory={handleSetSnowmanAccessory}
+          onSetSnowmanButtonColor={handleSetSnowmanButtonColor}
+          onToggleRosyCheeks={handleToggleRosyCheeks}
+          onExit={handleExitSnowGlobe}
+        />
+      ) : (
+        <ControlDock
+          currentSpread={currentSpread}
+          spreadMetas={spreadMetas}
+          cameraPreset={cameraPreset}
+          lightingMood={lightingMood}
+          weatherMode={weatherMode}
+          curtainsClosed={curtainsClosed}
+          audioEnabled={audioEnabled}
+          audioVolume={audioVolume}
+          pageAlive={pageAlive}
+          hasSpotifyOnSpread={Boolean(livingProfile?.hasSpotifyCode)}
+          spotifyEmbedUrl={livingProfile?.spotifyEmbedUrl ?? null}
+          spotifyEmbedOpen={spotifyEmbedOpen}
+          collapsed={hudCollapsed}
+          showAddPage={canEditPages}
+          onSelectSpread={handleSelectSpread}
+          onPrev={handlePrev}
+          onNext={handleNext}
+          onTogglePageAlive={handleTogglePageAlive}
+          onToggleSpotifyEmbed={handleToggleSpotifyEmbed}
+          onCameraPreset={handleCameraPreset}
+          onLightingMood={handleLightingMood}
+          onWeatherMode={handleWeatherMode}
+          onToggleCurtains={handleToggleCurtains}
+          onToggleAudio={handleToggleAudio}
+          onVolumeChange={handleVolumeChange}
+          onToggleCollapsed={() => setHudCollapsed((prev) => !prev)}
+          onOpenAddModal={() => {
+            if (canEditPages) setAddModalOpen(true);
+          }}
+        />
+      )}
 
       {/* New Page & Photo Content Creator Modal (hidden for guests) */}
       {canEditPages && (

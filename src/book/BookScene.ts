@@ -88,8 +88,26 @@ import {
   type LivingSpreadProfile,
 } from './livingPagesMath';
 import { createLivingPagesRig, type LivingPagesRig } from './livingPagesRig';
+import { createDeskSnowGlobeRig, type DeskSnowGlobeRig } from './deskSnowGlobe';
+import {
+  createSnowGlobeSanctuaryRig,
+  type SnowGlobeSanctuaryRig,
+} from './snowGlobeSanctuary';
+import {
+  MAX_TREE_ORNAMENTS,
+  ORNAMENT_PALETTE,
+  SANCTUARY_LAYOUT,
+  SNOWGLOBE_DESK_PLACEMENT,
+  isCloseEnoughToEnterSnowGlobe,
+  loadSnowGlobeState,
+  projectLocalHitToOrnament,
+  removeOrnamentById,
+  saveSnowGlobeState,
+  type OrnamentKind,
+  type SnowGlobeState,
+} from './snowGlobeMath';
 
-export type { CinemaTrackVariant, LivingAudioSourceMode, LivingSpreadProfile };
+export type { CinemaTrackVariant, LivingAudioSourceMode, LivingSpreadProfile, OrnamentKind, SnowGlobeState };
 
 export type CameraPresetId =
   | 'studio'
@@ -98,6 +116,7 @@ export type CameraPresetId =
   | 'reading-right'
   | 'binding'
   | 'plush'
+  | 'snowglobe'
   | 'frame'
   | 'troy'
   | 'window-right'
@@ -120,6 +139,9 @@ export interface BookSceneCallbacks {
   onPageAliveChange?: (alive: boolean, profile: LivingSpreadProfile | null) => void;
   onLivingMusicStep?: (stepCount: number, sourceMode: LivingAudioSourceMode) => void;
   onPageAudioPlay?: (count: number) => void;
+  onSnowGlobeModeChange?: (open: boolean) => void;
+  onSnowGlobeStateChange?: (state: SnowGlobeState) => void;
+  onSnowGlobeFocusTab?: (tab: 'tree' | 'snowman') => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -207,6 +229,10 @@ const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; ta
   plush: {
     pos: [1.34, 1.32, 1.72],
     target: [2.62, 0.54, -0.64],
+  },
+  snowglobe: {
+    pos: [...SNOWGLOBE_DESK_PLACEMENT.inspectCameraPos],
+    target: [...SNOWGLOBE_DESK_PLACEMENT.inspectCameraTarget],
   },
   frame: {
     pos: [-1.42, 1.08, 1.08],
@@ -322,6 +348,7 @@ export class BookScene {
   private audio = new PaperAudioSynth();
   private livingMusic: LivingPagesMusicEngine;
   private troyAudio = new TroyBattleSpatialAudio();
+  private userAudioEnabled = true;
   private readonly camRightVec = new THREE.Vector3();
   private lastTroyAudioState: TroyAudioProximityState = 'silent';
   private lastOwlState: TwilightOwlState = 'away';
@@ -347,6 +374,16 @@ export class BookScene {
   private troyRig?: TroyDioramaRig;
   private weatherRig?: WeatherOverlayRig;
   private livingRig?: LivingPagesRig;
+  private deskSnowGlobeRig?: DeskSnowGlobeRig;
+  private snowGlobeSanctuaryRig?: SnowGlobeSanctuaryRig;
+  private snowGlobeState: SnowGlobeState = loadSnowGlobeState();
+  private snowGlobeOpen = false;
+  private hoveringSnowGlobe = false;
+  private hoveringSanctuaryTarget = false;
+  private ornamentBrushKind: OrnamentKind = 'bauble';
+  private ornamentBrushColor: string = ORNAMENT_PALETTE[0].hex;
+  private ornamentToolMode: 'place' | 'remove' = 'place';
+  private ornamentIdCounter = 0;
   private pageAlive = false;
   private cinemaVariant: CinemaTrackVariant = 0;
   private lastOpenSpread = 2;
@@ -494,6 +531,15 @@ export class BookScene {
       this.userHasOrbited = true;
     });
     this.controls.addEventListener('change', () => {
+      if (this.snowGlobeOpen) {
+        // Keep orbit cleanly framed inside the shaded snowy alcove clearing
+        this.controls.target.x = Math.max(-2.1, Math.min(2.1, this.controls.target.x));
+        this.controls.target.y = Math.max(0.35, Math.min(2.35, this.controls.target.y));
+        this.controls.target.z = Math.max(-2.1, Math.min(2.1, this.controls.target.z));
+        this.camera.position.y = Math.max(0.42, Math.min(4.8, this.camera.position.y));
+        this.requestRender();
+        return;
+      }
       // Keep orbit target & camera safely inside the cozy study room while allowing full panoramic rotation
       this.controls.target.x = Math.max(
         CAMERA_CONTROL_LIMITS.targetXMin,
@@ -728,6 +774,12 @@ export class BookScene {
     plushShadow.rotation.x = -Math.PI / 2;
     plushShadow.position.set(PLUSH_DESK_PLACEMENT.x - 0.05, 0.007, PLUSH_DESK_PLACEMENT.z + 0.08);
     this.scene.add(plushShadow);
+
+    // 4b. Handcrafted walnut-and-brass glass snow globe sitting cleanly to the right of the plush figurine
+    const deskSnowGlobeRig = createDeskSnowGlobeRig({ isSoftwareGl: this.isSoftwareGl });
+    deskSnowGlobeRig.syncState(this.snowGlobeState);
+    this.scene.add(deskSnowGlobeRig.group);
+    this.deskSnowGlobeRig = deskSnowGlobeRig;
 
     // 5. Matte black gel pen resting on the lower-left desk flank
     const gelPen = createGelPen();
@@ -1373,6 +1425,9 @@ export class BookScene {
 
   public setCameraPreset(preset: CameraPresetId): void {
     this.audio.unlock();
+    if (this.snowGlobeOpen) {
+      this.exitSnowGlobe(false);
+    }
     if (preset === 'owl' || preset === 'moon') {
       if (this.activeLightingMood !== 'twilight') {
         this.setLightingMood('twilight');
@@ -1382,6 +1437,9 @@ export class BookScene {
         this.setCurtainsClosed(false);
       }
     }
+    if (preset === 'snowglobe') {
+      this.deskSnowGlobeRig?.triggerShake(0.82);
+    }
     const changed = this.activeCameraPreset !== preset;
     this.activeCameraPreset = preset;
     this.userHasOrbited = false;
@@ -1389,6 +1447,142 @@ export class BookScene {
     if (changed) {
       this.callbacks.onCameraPresetChange?.(preset);
     }
+    this.requestRender();
+  }
+
+  public getSnowGlobeState(): SnowGlobeState {
+    return this.snowGlobeState;
+  }
+
+  public isSnowGlobeOpen(): boolean {
+    return this.snowGlobeOpen;
+  }
+
+  public setOrnamentBrush(kind: OrnamentKind, color: string): void {
+    this.ornamentBrushKind = kind;
+    this.ornamentBrushColor = color;
+  }
+
+  public setOrnamentToolMode(mode: 'place' | 'remove'): void {
+    this.ornamentToolMode = mode;
+  }
+
+  public updateSnowGlobeState(
+    next: SnowGlobeState,
+    options?: { playSound?: 'none' | 'snow' | 'chime'; bounceSnowman?: boolean; scoopMound?: boolean },
+  ): void {
+    this.snowGlobeState = next;
+    saveSnowGlobeState(next);
+    this.deskSnowGlobeRig?.syncState(next);
+    this.snowGlobeSanctuaryRig?.syncState(next);
+    if (options?.scoopMound) {
+      this.snowGlobeSanctuaryRig?.triggerMoundScoop();
+    }
+    if (options?.bounceSnowman) {
+      this.snowGlobeSanctuaryRig?.triggerSnowmanCheer();
+    }
+    if (options?.playSound === 'snow') {
+      this.audio.playSnowCrunch();
+    } else if (options?.playSound === 'chime') {
+      this.audio.playOrnamentChime(next.tree.ornaments.length + next.tree.stage);
+    }
+    this.callbacks.onSnowGlobeStateChange?.(next);
+    this.requestRender();
+  }
+
+  public enterSnowGlobe(): void {
+    if (this.snowGlobeOpen) return;
+    this.audio.unlock();
+    this.snowGlobeOpen = true;
+    this.cameraTransitionActive = false;
+    this.userHasOrbited = false;
+    this.hoveringSnowGlobe = false;
+    this.deskSnowGlobeRig?.setHovered(false);
+
+    // Pause desk-specific audio cleanly when stepping into the quiet winter alcove
+    this.troyAudio.setEnabled(false);
+
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
+    const isPortrait = isPortraitMobileViewport(width, height);
+
+    this.camera.fov = isPortrait ? 54 : 44;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+
+    this.controls.minDistance = 2.0;
+    this.controls.maxDistance = 8.4;
+    this.controls.minPolarAngle = 0.28;
+    this.controls.maxPolarAngle = Math.PI * 0.485;
+    this.controls.minAzimuthAngle = -Infinity;
+    this.controls.maxAzimuthAngle = Infinity;
+
+    const camPos = SANCTUARY_LAYOUT.cameraDefaultPos;
+    const camTgt = SANCTUARY_LAYOUT.cameraDefaultTarget;
+    this.camera.position.set(camPos[0], camPos[1], isPortrait ? camPos[2] + 1.35 : camPos[2]);
+    this.controls.target.set(camTgt[0], camTgt[1], camTgt[2]);
+    this.controls.update();
+
+    if (!this.snowGlobeSanctuaryRig) {
+      this.snowGlobeSanctuaryRig = createSnowGlobeSanctuaryRig({
+        environment: this.scene.environment,
+        isSoftwareGl: this.isSoftwareGl,
+      });
+    }
+    this.snowGlobeSanctuaryRig.syncState(this.snowGlobeState);
+    this.audio.playGlobePortal(true);
+    this.callbacks.onSnowGlobeModeChange?.(true);
+    this.requestRender();
+  }
+
+  public exitSnowGlobe(focusDeskGlobe = true): void {
+    if (!this.snowGlobeOpen) return;
+    this.snowGlobeOpen = false;
+    this.hoveringSanctuaryTarget = false;
+    this.cameraTransitionActive = false;
+    this.userHasOrbited = false;
+
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const startPortraitMobile = isPortraitMobileViewport(width, height);
+
+    this.controls.minDistance = CAMERA_CONTROL_LIMITS.minDistance;
+    this.controls.maxDistance = startPortraitMobile
+      ? CAMERA_CONTROL_LIMITS.maxDistancePortrait
+      : CAMERA_CONTROL_LIMITS.maxDistanceDesktop;
+    this.controls.minPolarAngle = CAMERA_CONTROL_LIMITS.minPolar;
+    this.controls.maxPolarAngle = CAMERA_CONTROL_LIMITS.maxPolar;
+    this.controls.minAzimuthAngle = CAMERA_CONTROL_LIMITS.minAzimuth;
+    this.controls.maxAzimuthAngle = CAMERA_CONTROL_LIMITS.maxAzimuth;
+
+    // Ensure the desk snow globe miniature immediately reflects every decoration made inside
+    this.deskSnowGlobeRig?.syncState(this.snowGlobeState);
+    this.deskSnowGlobeRig?.triggerShake(0.9);
+    this.troyAudio.setEnabled(this.userAudioEnabled);
+    this.syncTroySpatialAudio();
+    this.audio.playGlobePortal(false);
+    this.callbacks.onSnowGlobeModeChange?.(false);
+
+    if (focusDeskGlobe) {
+      const prevPreset = this.activeCameraPreset;
+      this.activeCameraPreset = 'snowglobe';
+      const aspect = width / height;
+      const bookClosed = this.currentSpread === 0 || this.currentSpread === this.leaves.length;
+      const cfg = CAMERA_PRESETS.snowglobe;
+      const responsive = computeResponsiveCameraFrame('snowglobe', cfg.pos, cfg.target, aspect, bookClosed);
+      this.camera.fov = responsive.fov;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(...responsive.pos);
+      this.controls.target.set(...responsive.target);
+      _targetCamPos.set(...responsive.pos);
+      _targetControlsPos.set(...responsive.target);
+      this.controls.update();
+      if (prevPreset !== 'snowglobe') {
+        this.callbacks.onCameraPresetChange?.('snowglobe');
+      }
+    }
+
     this.requestRender();
   }
 
@@ -1486,9 +1680,10 @@ export class BookScene {
   }
 
   public setAudioEnabled(enabled: boolean): void {
+    this.userAudioEnabled = enabled;
     this.audio.setEnabled(enabled);
     this.livingMusic.setAudioEnabled(enabled);
-    this.troyAudio.setEnabled(enabled);
+    this.troyAudio.setEnabled(this.snowGlobeOpen ? false : enabled);
     if (enabled) {
       this.audio.unlock();
     }
@@ -1721,6 +1916,121 @@ export class BookScene {
 
     this.raycaster.setFromCamera(_mouse, this.camera);
 
+    // Interactive direct 3D clicks when inside the shaded snowy alcove
+    if (this.snowGlobeOpen && this.snowGlobeSanctuaryRig) {
+      const sanctuaryHit = this.snowGlobeSanctuaryRig.raycast(this.raycaster, this.ornamentToolMode);
+      if (sanctuaryHit?.target === 'ornament') {
+        this.callbacks.onSnowGlobeFocusTab?.('tree');
+        const curTree = this.snowGlobeState.tree;
+        const nextOrnaments = removeOrnamentById(curTree.ornaments, sanctuaryHit.ornamentId);
+        if (nextOrnaments.length !== curTree.ornaments.length) {
+          this.updateSnowGlobeState(
+            {
+              ...this.snowGlobeState,
+              tree: { ...curTree, ornaments: nextOrnaments },
+            },
+            { playSound: 'chime' },
+          );
+        }
+        return;
+      }
+      if (sanctuaryHit?.target === 'mound') {
+        this.callbacks.onSnowGlobeFocusTab?.('snowman');
+        const curStage = this.snowGlobeState.snowman.stage;
+        if (curStage < 3) {
+          const nextState: SnowGlobeState = {
+            ...this.snowGlobeState,
+            snowman: {
+              ...this.snowGlobeState.snowman,
+              stage: (curStage + 1) as 1 | 2 | 3,
+            },
+          };
+          this.updateSnowGlobeState(nextState, {
+            playSound: 'snow',
+            scoopMound: true,
+            bounceSnowman: true,
+          });
+        } else {
+          this.snowGlobeSanctuaryRig.triggerMoundScoop();
+          this.snowGlobeSanctuaryRig.triggerSnowmanCheer();
+          this.audio.playSnowCrunch();
+          this.requestRender();
+        }
+        return;
+      }
+      if (sanctuaryHit?.target === 'snowman') {
+        this.callbacks.onSnowGlobeFocusTab?.('snowman');
+        this.snowGlobeSanctuaryRig.triggerSnowmanCheer();
+        this.audio.playSnowCrunch();
+        this.requestRender();
+        return;
+      }
+      if (sanctuaryHit?.target === 'tree') {
+        this.callbacks.onSnowGlobeFocusTab?.('tree');
+        if (this.ornamentToolMode === 'remove') {
+          return;
+        }
+        const curTree = this.snowGlobeState.tree;
+        if (curTree.stage === 0) {
+          const nextState: SnowGlobeState = {
+            ...this.snowGlobeState,
+            tree: { ...curTree, stage: 1 },
+          };
+          this.updateSnowGlobeState(nextState, { playSound: 'chime' });
+          return;
+        }
+        if (curTree.ornaments.length < MAX_TREE_ORNAMENTS) {
+          const coords = projectLocalHitToOrnament(
+            sanctuaryHit.localPoint.x,
+            sanctuaryHit.localPoint.y,
+            sanctuaryHit.localPoint.z,
+            curTree.stage,
+          );
+          const id = `orn-${Date.now()}-${++this.ornamentIdCounter}`;
+          const nextState: SnowGlobeState = {
+            ...this.snowGlobeState,
+            tree: {
+              ...curTree,
+              ornaments: [
+                ...curTree.ornaments,
+                {
+                  id,
+                  kind: this.ornamentBrushKind,
+                  color: this.ornamentBrushColor,
+                  heightNorm: coords.heightNorm,
+                  angleRad: coords.angleRad,
+                  scale: 0.94 + (this.ornamentIdCounter % 4) * 0.06,
+                },
+              ],
+            },
+          };
+          this.updateSnowGlobeState(nextState, { playSound: 'chime' });
+        }
+        return;
+      }
+      return;
+    }
+
+    // Two-step Snow Globe desk interaction:
+    // Click 1 (from afar): glide up to inspect the glass snow globe & swirl its snow
+    // Click 2 (when already zoomed in close): step inside the shaded snowy alcove!
+    if (
+      this.deskSnowGlobeRig &&
+      this.raycaster.intersectObject(this.deskSnowGlobeRig.hitProxy, false).length > 0
+    ) {
+      const closeEnough = isCloseEnoughToEnterSnowGlobe(
+        [this.camera.position.x, this.camera.position.y, this.camera.position.z],
+        this.activeCameraPreset,
+      );
+      if (closeEnough) {
+        this.enterSnowGlobe();
+      } else {
+        this.deskSnowGlobeRig.triggerShake(1.0);
+        this.setCameraPreset('snowglobe');
+      }
+      return;
+    }
+
     // Clicking the plush figurine triggers a gentle plush squish & head nod
     if (this.plushRig && this.raycaster.intersectObject(this.plushRig.hitProxy, false).length > 0) {
       this.plushSquishVel = 5.4;
@@ -1922,22 +2232,46 @@ export class BookScene {
     _mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(_mouse, this.camera);
+
+    if (this.snowGlobeOpen && this.snowGlobeSanctuaryRig) {
+      const hit = this.snowGlobeSanctuaryRig.raycast(this.raycaster, this.ornamentToolMode);
+      const overSanctuary =
+        hit !== null &&
+        !(this.ornamentToolMode === 'remove' && hit.target === 'tree');
+      if (overSanctuary !== this.hoveringSanctuaryTarget) {
+        this.hoveringSanctuaryTarget = overSanctuary;
+        this.renderer.domElement.style.cursor = overSanctuary ? 'pointer' : 'grab';
+      }
+      return;
+    }
+
+    const overSnowGlobe = Boolean(
+      this.deskSnowGlobeRig &&
+        this.raycaster.intersectObject(this.deskSnowGlobeRig.hitProxy, false).length > 0,
+    );
+    this.deskSnowGlobeRig?.setHovered(overSnowGlobe);
+
     const overPlush = Boolean(
-      this.plushRig && this.raycaster.intersectObject(this.plushRig.hitProxy, false).length > 0,
+      !overSnowGlobe &&
+        this.plushRig &&
+        this.raycaster.intersectObject(this.plushRig.hitProxy, false).length > 0,
     );
     const overFrame = Boolean(
-      !overPlush &&
+      !overSnowGlobe &&
+        !overPlush &&
         this.photoFrameRig &&
         this.raycaster.intersectObject(this.photoFrameRig.hitProxy, false).length > 0,
     );
     const overTroy = Boolean(
-      !overPlush &&
+      !overSnowGlobe &&
+        !overPlush &&
         !overFrame &&
         this.troyRig &&
         this.raycaster.intersectObject(this.troyRig.hitProxy, false).length > 0,
     );
     const overSpotify = Boolean(
-      !overPlush &&
+      !overSnowGlobe &&
+        !overPlush &&
         !overFrame &&
         !overTroy &&
         this.livingRig &&
@@ -1947,7 +2281,8 @@ export class BookScene {
     this.livingRig?.setSpotifyHovered(overSpotify);
 
     const overVinyl = Boolean(
-      !overPlush &&
+      !overSnowGlobe &&
+        !overPlush &&
         !overFrame &&
         !overTroy &&
         !overSpotify &&
@@ -1958,7 +2293,7 @@ export class BookScene {
     this.livingRig?.setVinylHovered(overVinyl);
 
     const hits =
-      overPlush || overFrame || overTroy || overSpotify || overVinyl
+      overSnowGlobe || overPlush || overFrame || overTroy || overSpotify || overVinyl
         ? []
         : this.raycaster.intersectObjects(this.hitMeshes, false);
 
@@ -2067,6 +2402,7 @@ export class BookScene {
 
     if (
       nextHovered !== this.hoveredLeafIndex ||
+      overSnowGlobe !== this.hoveringSnowGlobe ||
       overPlush !== this.hoveringPlush ||
       overFrame !== this.hoveringFrame ||
       overTroy !== this.hoveringTroy ||
@@ -2085,6 +2421,7 @@ export class BookScene {
         this.windowRoomRig?.notifyBookInteraction();
       }
       this.hoveredLeafIndex = nextHovered;
+      this.hoveringSnowGlobe = overSnowGlobe;
       this.hoveringPlush = overPlush;
       this.hoveringFrame = overFrame;
       this.hoveringTroy = overTroy;
@@ -2096,6 +2433,7 @@ export class BookScene {
       this.hoveringRightWindow = overRightWindow;
       this.renderer.domElement.style.cursor =
         nextHovered >= 0 ||
+        overSnowGlobe ||
         overPlush ||
         overFrame ||
         overTroy ||
@@ -2162,11 +2500,26 @@ export class BookScene {
       this.controls.update();
     }
 
-    this.renderer.render(this.scene, this.camera);
+    const activeScene =
+      this.snowGlobeOpen && this.snowGlobeSanctuaryRig
+        ? this.snowGlobeSanctuaryRig.scene
+        : this.scene;
+    if (this.snowGlobeOpen) {
+      this.camera.fov = portraitMobile ? 54 : 44;
+      this.camera.updateProjectionMatrix();
+    }
+    this.renderer.render(activeScene, this.camera);
     this.requestRender();
   }
 
   private stepSimulation(dt: number, rawDt: number = dt): boolean {
+    if (this.snowGlobeOpen && this.snowGlobeSanctuaryRig) {
+      this.elapsedSec += dt;
+      this.snowGlobeSanctuaryRig.update(dt, this.elapsedSec);
+      this.controls.update();
+      return true;
+    }
+
     let anyActive = false;
     const totalLeaves = this.leaves.length;
     const changedFlags = new Uint8Array(totalLeaves);
@@ -2274,6 +2627,7 @@ export class BookScene {
       }
       this.troyRig?.update(this.elapsedSec, dt);
       this.weatherRig?.update(dt, this.elapsedSec);
+      this.deskSnowGlobeRig?.update(dt, this.elapsedSec);
 
       if (this.livingRig) {
         const leftIdx = Math.max(0, this.currentSpread - 1);
@@ -2407,9 +2761,14 @@ export class BookScene {
       this.lastTickTime = now;
 
       const stillMoving = this.stepSimulation(dt, rawDt);
-      this.renderer.render(this.scene, this.camera);
+      const renderScene =
+        this.snowGlobeOpen && this.snowGlobeSanctuaryRig
+          ? this.snowGlobeSanctuaryRig.scene
+          : this.scene;
+      this.renderer.render(renderScene, this.camera);
       this.renderer.domElement.dataset.renderedSpread = String(this.currentSpread);
       this.renderer.domElement.dataset.leavesSettled = this.hasLeafOrCameraInFlight() ? '0' : '1';
+      this.renderer.domElement.dataset.snowglobeOpen = String(this.snowGlobeOpen);
       if (this.livingRig) {
         this.renderer.domElement.dataset.livingPresence = this.livingRig.getPresence().toFixed(2);
       }
@@ -2459,6 +2818,8 @@ export class BookScene {
     this.troyRig?.disposables.forEach((d) => d.dispose());
     this.weatherRig?.disposables.forEach((d) => d.dispose());
     this.livingRig?.disposables.forEach((d) => d.dispose());
+    this.deskSnowGlobeRig?.dispose();
+    this.snowGlobeSanctuaryRig?.dispose();
     if (this.bookPbr) {
       Object.values(this.bookPbr).forEach((tex) => tex.dispose());
     }
