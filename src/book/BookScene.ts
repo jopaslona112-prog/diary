@@ -110,9 +110,20 @@ import {
 
 import { SnowfallAmbientAudio } from './snowfallAmbientAudio';
 import type { SnowfallAmbientState } from './snowfallAmbientAudioMath';
+import { createDeskGardenRig, type DeskGardenRig } from './deskGarden';
+import {
+  CORNER_WING_METRICS,
+  GARDEN_CAMERA_PRESET,
+  loadDeskGardenState,
+  saveDeskGardenState,
+  type DeskGardenState,
+  type GardenSlotIndex,
+} from './deskGardenMath';
 
 export type {
   CinemaTrackVariant,
+  DeskGardenState,
+  GardenSlotIndex,
   LivingAudioSourceMode,
   LivingSpreadProfile,
   OrnamentKind,
@@ -130,6 +141,7 @@ export type CameraPresetId =
   | 'snowglobe'
   | 'frame'
   | 'troy'
+  | 'garden'
   | 'window-right'
   | 'owl'
   | 'moon';
@@ -154,6 +166,7 @@ export interface BookSceneCallbacks {
   onSnowGlobeStateChange?: (state: SnowGlobeState) => void;
   onSnowGlobeFocusTab?: (tab: 'tree' | 'snowman') => void;
   onSnowfallAmbientStateChange?: (state: SnowfallAmbientState) => void;
+  onGardenPotSelect?: (slotIndex: GardenSlotIndex) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -253,6 +266,10 @@ const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; ta
   troy: {
     pos: [...TROY_DIORAMA_PLACEMENT.cameraPos],
     target: [...TROY_DIORAMA_PLACEMENT.cameraTarget],
+  },
+  garden: {
+    pos: [...GARDEN_CAMERA_PRESET.pos],
+    target: [...GARDEN_CAMERA_PRESET.target],
   },
   'window-right': {
     pos: [...RIGHT_WINDOW_BOUNDS.cameraPos],
@@ -373,6 +390,7 @@ export class BookScene {
   private keyLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private rimLight!: THREE.DirectionalLight;
+  private gardenLight!: THREE.PointLight;
   private fog!: THREE.FogExp2;
   private bgColor = new THREE.Color(LIGHTING_MOODS.lamp.bg);
 
@@ -386,6 +404,7 @@ export class BookScene {
   private photoFrameRig?: PhotoFrameRig;
   private windowRoomRig?: CozyWindowRoomRig;
   private troyRig?: TroyDioramaRig;
+  private deskGardenRig?: DeskGardenRig;
   private weatherRig?: WeatherOverlayRig;
   private livingRig?: LivingPagesRig;
   private deskSnowGlobeRig?: DeskSnowGlobeRig;
@@ -394,6 +413,7 @@ export class BookScene {
   private snowGlobeOpen = false;
   private hoveringSnowGlobe = false;
   private hoveringSanctuaryTarget = false;
+  private hoveringGarden = false;
   private ornamentBrushKind: OrnamentKind = 'bauble';
   private ornamentBrushColor: string = ORNAMENT_PALETTE[0].hex;
   private ornamentToolMode: 'place' | 'remove' = 'place';
@@ -631,8 +651,8 @@ export class BookScene {
     this.keyLight.shadow.camera.far = 20;
     this.keyLight.shadow.camera.left = -8.4;
     this.keyLight.shadow.camera.right = 5.6;
-    this.keyLight.shadow.camera.top = 5.5;
-    this.keyLight.shadow.camera.bottom = -5.5;
+    this.keyLight.shadow.camera.top = 7.4;
+    this.keyLight.shadow.camera.bottom = -6.8;
     this.keyLight.shadow.bias = -0.0003;
     this.keyLight.shadow.normalBias = 0.012;
     this.keyLight.shadow.radius = 2.5;
@@ -641,6 +661,11 @@ export class BookScene {
     this.rimLight = new THREE.DirectionalLight(mood.rimColor, mood.rimIntensity);
     this.rimLight.position.set(-4.2, 3.6, -4.4);
     this.scene.add(this.rimLight);
+
+    // Warm unshadowed botanical corner fill illuminating the L-shaped walnut wing & planters
+    this.gardenLight = new THREE.PointLight(0xffdfad, 2.2, 8.2, 1.35);
+    this.gardenLight.position.set(-4.65, 2.05, 4.45);
+    this.scene.add(this.gardenLight);
   }
 
   private setupDeskAndProps(): void {
@@ -680,6 +705,83 @@ export class BookScene {
     );
     deskApron.position.set(deskCenterX, -deskThickness - 0.17, deskCenterZ);
     this.scene.add(deskApron);
+
+    // 1a. Seamless L-shaped corner wing extending forward on the left (Troy side)
+    const wingWoodMap = woodMap.clone();
+    wingWoodMap.needsUpdate = true;
+    wingWoodMap.center.set(0.5, 0.5);
+    wingWoodMap.rotation = Math.PI / 2;
+    wingWoodMap.repeat.set(0.95, 0.72);
+    const wingWoodBump = woodBump.clone();
+    wingWoodBump.needsUpdate = true;
+    wingWoodBump.center.set(0.5, 0.5);
+    wingWoodBump.rotation = Math.PI / 2;
+    wingWoodBump.repeat.set(0.95, 0.72);
+
+    const wingDeskMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: wingWoodMap,
+      bumpMap: wingWoodBump,
+      bumpScale: 0.026,
+      roughness: 0.84,
+      metalness: 0.02,
+      envMapIntensity: 0.24,
+    });
+    const wingDesk = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        CORNER_WING_METRICS.wingWidth,
+        CORNER_WING_METRICS.deskThickness,
+        CORNER_WING_METRICS.wingLength,
+      ),
+      wingDeskMat,
+    );
+    wingDesk.position.set(
+      CORNER_WING_METRICS.wingCenterX,
+      -CORNER_WING_METRICS.deskThickness * 0.5,
+      CORNER_WING_METRICS.wingCenterZ,
+    );
+    wingDesk.receiveShadow = true;
+    this.scene.add(wingDesk);
+
+    // Subtle handcrafted dark-walnut joinery seam molding at the L-junction
+    const seamStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(CORNER_WING_METRICS.wingWidth - 0.02, 0.005, 0.024),
+      new THREE.MeshStandardMaterial({ color: 0x3b2517, roughness: 0.72, metalness: 0.06 }),
+    );
+    seamStrip.position.set(CORNER_WING_METRICS.wingCenterX, 0.001, CORNER_WING_METRICS.wingBackZ);
+    this.scene.add(seamStrip);
+
+    // Matching recessed apron & front corner legs under the L-wing down to the floor (y = -1.04)
+    const wingApron = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        CORNER_WING_METRICS.wingWidth - 0.28,
+        0.34,
+        CORNER_WING_METRICS.wingLength - 0.22,
+      ),
+      deskApronMat,
+    );
+    wingApron.position.set(
+      CORNER_WING_METRICS.wingCenterX,
+      -CORNER_WING_METRICS.deskThickness - 0.17,
+      CORNER_WING_METRICS.wingCenterZ - 0.06,
+    );
+    this.scene.add(wingApron);
+
+    const wingLegGeo = new THREE.BoxGeometry(0.14, 0.9, 0.14);
+    for (const lx of [CORNER_WING_METRICS.wingLeftX + 0.16, CORNER_WING_METRICS.wingRightX - 0.16]) {
+      const wingLeg = new THREE.Mesh(wingLegGeo, deskApronMat);
+      wingLeg.position.set(lx, -CORNER_WING_METRICS.deskThickness - 0.45, CORNER_WING_METRICS.wingFrontZ - 0.18);
+      this.scene.add(wingLeg);
+    }
+
+    // 1a-ii. Three interactive handcrafted planters on the L-wing with bonsai in the center
+    const deskGardenRig = createDeskGardenRig({
+      maxAnisotropy: this.maxAnisotropy,
+      isSoftwareGl: this.isSoftwareGl,
+      initialState: loadDeskGardenState(),
+    });
+    this.scene.add(deskGardenRig.root);
+    this.deskGardenRig = deskGardenRig;
 
     const floorMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(16.4, 14.0),
@@ -1639,6 +1741,10 @@ export class BookScene {
 
       this.scene.environmentIntensity = 0.22;
       this.renderer.toneMappingExposure = p.exposure;
+      if (this.gardenLight) {
+        this.gardenLight.color.setHex(0xb8424a);
+        this.gardenLight.intensity = 1.45;
+      }
     } else {
       const mood = LIGHTING_MOODS[moodId];
       this.bgColor.setHex(mood.bg);
@@ -1658,11 +1764,41 @@ export class BookScene {
 
       this.scene.environmentIntensity = 1.0;
       this.renderer.toneMappingExposure = mood.exposure;
+      if (this.gardenLight) {
+        if (moodId === 'daylight') {
+          this.gardenLight.color.setHex(0xfff5e4);
+          this.gardenLight.intensity = 2.6;
+        } else if (moodId === 'twilight') {
+          this.gardenLight.color.setHex(0xc8d8ff);
+          this.gardenLight.intensity = 1.65;
+        } else {
+          this.gardenLight.color.setHex(0xffdfad);
+          this.gardenLight.intensity = 2.2;
+        }
+      }
     }
 
     this.windowRoomRig?.setBloodMoon(isBlood);
     this.troyRig?.setBloodMoon(isBlood);
     this.photoFrameRig?.setBloodMoon(isBlood);
+  }
+
+  public updateDeskGardenState(
+    nextState: DeskGardenState,
+    changedSlotIndex: GardenSlotIndex | null = null,
+    playSound = true,
+  ): void {
+    saveDeskGardenState(nextState);
+    this.deskGardenRig?.applyState(nextState, changedSlotIndex);
+    if (playSound && changedSlotIndex !== null) {
+      this.audio.playPlantSoil();
+    }
+    this.requestRender();
+  }
+
+  public setSelectedGardenSlot(slotIndex: GardenSlotIndex | null): void {
+    this.deskGardenRig?.setSelectedSlot(slotIndex);
+    this.requestRender();
   }
 
   public setBloodMoon(active: boolean): void {
@@ -2089,6 +2225,33 @@ export class BookScene {
       return;
     }
 
+    // Clicking the 3D dancing stick bug perched atop the bonsai boosts its meme dance & plays a jingle
+    if (
+      this.deskGardenRig &&
+      this.deskGardenRig.isStickBugActive() &&
+      this.raycaster.intersectObject(this.deskGardenRig.stickBugHitProxy, false).length > 0
+    ) {
+      this.deskGardenRig.triggerStickBugDance();
+      this.audio.playStickBugJingle();
+      if (this.activeCameraPreset !== 'garden') {
+        this.setCameraPreset('garden');
+      }
+      this.requestRender();
+      return;
+    }
+
+    // Clicking any of the 3 pots on the L-shaped corner wing focuses the garden & selects that pot
+    if (this.deskGardenRig) {
+      const gardenHits = this.raycaster.intersectObjects(this.deskGardenRig.hitProxies, false);
+      if (gardenHits.length > 0) {
+        const slotIdx = (gardenHits[0].object.userData.gardenSlotIndex ?? 1) as GardenSlotIndex;
+        this.deskGardenRig.setSelectedSlot(slotIdx);
+        this.setCameraPreset('garden');
+        this.callbacks.onGardenPotSelect?.(slotIdx);
+        return;
+      }
+    }
+
     // Clicking directly on a pasted Spotify Code sticker scans & toggles living music on that spread
     if (
       this.livingRig &&
@@ -2301,11 +2464,22 @@ export class BookScene {
         this.troyRig &&
         this.raycaster.intersectObject(this.troyRig.hitProxy, false).length > 0,
     );
+    const overGarden = Boolean(
+      !overSnowGlobe &&
+        !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        this.deskGardenRig &&
+        ((this.deskGardenRig.isStickBugActive() &&
+          this.raycaster.intersectObject(this.deskGardenRig.stickBugHitProxy, false).length > 0) ||
+          this.raycaster.intersectObjects(this.deskGardenRig.hitProxies, false).length > 0),
+    );
     const overSpotify = Boolean(
       !overSnowGlobe &&
         !overPlush &&
         !overFrame &&
         !overTroy &&
+        !overGarden &&
         this.livingRig &&
         this.livingRig.isSpotifyHitActive() &&
         this.raycaster.intersectObject(this.livingRig.spotifyHitProxy, false).length > 0,
@@ -2317,6 +2491,7 @@ export class BookScene {
         !overPlush &&
         !overFrame &&
         !overTroy &&
+        !overGarden &&
         !overSpotify &&
         this.livingRig &&
         this.livingRig.isVinylHitActive() &&
@@ -2325,7 +2500,7 @@ export class BookScene {
     this.livingRig?.setVinylHovered(overVinyl);
 
     const hits =
-      overSnowGlobe || overPlush || overFrame || overTroy || overSpotify || overVinyl
+      overSnowGlobe || overPlush || overFrame || overTroy || overGarden || overSpotify || overVinyl
         ? []
         : this.raycaster.intersectObjects(this.hitMeshes, false);
 
@@ -2438,6 +2613,7 @@ export class BookScene {
       overPlush !== this.hoveringPlush ||
       overFrame !== this.hoveringFrame ||
       overTroy !== this.hoveringTroy ||
+      overGarden !== this.hoveringGarden ||
       overSpotify !== this.hoveringSpotify ||
       overVinyl !== this.hoveringVinyl ||
       overCurtain !== this.hoveringCurtain ||
@@ -2457,6 +2633,7 @@ export class BookScene {
       this.hoveringPlush = overPlush;
       this.hoveringFrame = overFrame;
       this.hoveringTroy = overTroy;
+      this.hoveringGarden = overGarden;
       this.hoveringSpotify = overSpotify;
       this.hoveringVinyl = overVinyl;
       this.hoveringCurtain = overCurtain;
@@ -2469,6 +2646,7 @@ export class BookScene {
         overPlush ||
         overFrame ||
         overTroy ||
+        overGarden ||
         overSpotify ||
         overVinyl ||
         overCurtain ||
@@ -2661,6 +2839,7 @@ export class BookScene {
         this.windowRoomRig.update(dt, this.elapsedSec, rawDt);
       }
       this.troyRig?.update(this.elapsedSec, dt);
+      this.deskGardenRig?.update(dt, this.elapsedSec);
       this.weatherRig?.update(dt, this.elapsedSec);
       this.deskSnowGlobeRig?.update(dt, this.elapsedSec);
 
@@ -2860,6 +3039,7 @@ export class BookScene {
     this.photoFrameRig?.disposables.forEach((d) => d.dispose());
     this.windowRoomRig?.disposables.forEach((d) => d.dispose());
     this.troyRig?.disposables.forEach((d) => d.dispose());
+    this.deskGardenRig?.dispose();
     this.weatherRig?.disposables.forEach((d) => d.dispose());
     this.livingRig?.disposables.forEach((d) => d.dispose());
     this.deskSnowGlobeRig?.dispose();

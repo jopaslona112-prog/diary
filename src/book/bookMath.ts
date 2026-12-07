@@ -333,6 +333,7 @@ export type ResponsiveCameraPresetKey =
   | 'plush'
   | 'frame'
   | 'troy'
+  | 'garden'
   | 'window-right'
   | 'owl'
   | 'moon'
@@ -494,6 +495,7 @@ export function computeResponsiveCameraFrame(
     plush: 1.18,
     frame: 1.26,
     troy: 1.48,
+    garden: 1.72,
     'window-right': 1.16,
     owl: 1.18,
     moon: 1.12,
@@ -509,6 +511,7 @@ export function computeResponsiveCameraFrame(
     plush: [0.0, -0.08, 0.0],
     frame: [0.0, -0.07, 0.0],
     troy: [0.02, -0.05, 0.14],
+    garden: [0.0, -0.34, 0.0],
     'window-right': [0.0, -0.05, 0.0],
     owl: [0.0, -0.04, 0.0],
     moon: [0.0, 0.04, 0.0],

@@ -701,6 +701,115 @@ export class PaperAudioSynth {
     return true;
   }
 
+  /**
+   * Soft, warm earthy soil pat & tender leaf rustle when planting flowers or bonsai.
+   */
+  public playPlantSoil(): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const trigger = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime + 0.005;
+      const dur = 0.19;
+      const len = Math.floor(activeCtx.sampleRate * dur);
+      const buf = activeCtx.createBuffer(1, len, activeCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        const env = Math.pow(Math.sin(t * Math.PI), 1.4);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+
+      const src = activeCtx.createBufferSource();
+      src.buffer = buf;
+
+      const lp = activeCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(920, now);
+      lp.frequency.exponentialRampToValueAtTime(340, now + dur);
+
+      const g = activeCtx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.115, now + 0.022);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      src.connect(lp);
+      lp.connect(g);
+      g.connect(this.getOutputNode(activeCtx));
+      src.start(now);
+      src.stop(now + dur + 0.02);
+
+      // Warm ceramic tap harmonic
+      const osc = activeCtx.createOscillator();
+      const tapGain = activeCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(215, now);
+      osc.frequency.exponentialRampToValueAtTime(118, now + 0.085);
+      tapGain.gain.setValueAtTime(0.0001, now);
+      tapGain.gain.linearRampToValueAtTime(0.048, now + 0.01);
+      tapGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+      osc.connect(tapGain);
+      tapGain.connect(this.getOutputNode(activeCtx));
+      osc.start(now);
+      osc.stop(now + 0.11);
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => trigger(ctx)).catch(() => {});
+    } else {
+      trigger(ctx);
+    }
+    return true;
+  }
+
+  /**
+   * Short, cheerful retro synth bounce motif when clicking the dancing stick bug atop the bonsai.
+   */
+  public playStickBugJingle(): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const trigger = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime + 0.008;
+      // Playful upbeat 5-note bouncy motif
+      const notes = [523.25, 659.25, 783.99, 659.25, 1046.5];
+      const step = 0.095;
+      notes.forEach((hz, idx) => {
+        const t0 = now + idx * step;
+        const osc = activeCtx.createOscillator();
+        const lp = activeCtx.createBiquadFilter();
+        const gain = activeCtx.createGain();
+
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(hz, t0);
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(1900, t0);
+
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(0.058, t0 + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + step * 0.92);
+
+        osc.connect(lp);
+        lp.connect(gain);
+        gain.connect(this.getOutputNode(activeCtx));
+
+        osc.start(t0);
+        osc.stop(t0 + step + 0.015);
+      });
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => trigger(ctx)).catch(() => {});
+    } else {
+      trigger(ctx);
+    }
+    return true;
+  }
+
   public dispose(): void {
     this.paperBuffers = [];
     this.coverBuffers = [];

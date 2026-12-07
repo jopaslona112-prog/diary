@@ -43,7 +43,7 @@ export const CAMERA_CONTROL_LIMITS: CameraControlLimits = {
   targetYMin: 0.05,
   targetYMax: 3.15,
   targetZMin: -3.25,
-  targetZMax: 3.65,
+  targetZMax: 5.65,
   camXMin: -6.85,
   camXMax: 6.72,
   camYMin: 0.55,

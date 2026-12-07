@@ -21,7 +21,18 @@ import {
 } from './book/customStorage';
 import { AddContentModal } from './components/AddContentModal';
 import { ControlDock } from './components/ControlDock';
+import { DeskGardenHud } from './components/DeskGardenHud';
 import { SnowGlobeStudioHud } from './components/SnowGlobeStudioHud';
+import {
+  loadDeskGardenState,
+  setDeskGardenStickBugEnabled,
+  setGardenSlotGlaze,
+  setGardenSlotPlant,
+  type DeskGardenState,
+  type GardenSlotIndex,
+  type PlantSpeciesId,
+  type PotGlazeId,
+} from './book/deskGardenMath';
 import { resolveLivingSpreadProfile } from './book/livingPagesMath';
 import { clampAudioVolume, DEFAULT_AUDIO_VOLUME } from './book/paperAudioMath';
 import {
@@ -119,6 +130,12 @@ export default function App() {
   const [ornamentKind, setOrnamentKind] = useState<OrnamentKind>('bauble');
   const [ornamentColor, setOrnamentColor] = useState<string>(ORNAMENT_PALETTE[0].hex);
   const ornamentSeqRef = useRef<number>(0);
+  const [deskGardenState, setDeskGardenState] = useState<DeskGardenState>(() =>
+    loadDeskGardenState(),
+  );
+  const [selectedGardenSlot, setSelectedGardenSlot] = useState<GardenSlotIndex>(1);
+  const [gardenPanelOpen, setGardenPanelOpen] = useState<boolean>(false);
+  const [gardenPotClickSeq, setGardenPotClickSeq] = useState<number>(0);
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -153,6 +170,10 @@ export default function App() {
       },
       onCameraPresetChange: (preset) => {
         setCameraPreset(preset);
+        if (preset !== 'garden') {
+          setGardenPanelOpen(false);
+          sceneRef.current?.setSelectedGardenSlot(null);
+        }
       },
       onLightingMoodChange: (mood) => {
         setLightingMood(mood);
@@ -212,6 +233,11 @@ export default function App() {
       onSnowfallAmbientStateChange: (state) => {
         setSnowfallAmbientState(state);
       },
+      onGardenPotSelect: (slotIndex) => {
+        setSelectedGardenSlot(slotIndex);
+        setGardenPanelOpen(true);
+        setGardenPotClickSeq((n) => n + 1);
+      },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
       },
@@ -255,6 +281,58 @@ export default function App() {
   const handleCameraPreset = useCallback((preset: CameraPresetId) => {
     setCameraPreset(preset);
     sceneRef.current?.setCameraPreset(preset);
+    if (preset === 'garden') {
+      setGardenPanelOpen(true);
+      sceneRef.current?.setSelectedGardenSlot(selectedGardenSlot);
+    } else {
+      setGardenPanelOpen(false);
+      sceneRef.current?.setSelectedGardenSlot(null);
+    }
+  }, [selectedGardenSlot]);
+
+  const handleSelectGardenSlot = useCallback((slot: GardenSlotIndex) => {
+    setSelectedGardenSlot(slot);
+    sceneRef.current?.setSelectedGardenSlot(slot);
+  }, []);
+
+  const handleGardenPlantChange = useCallback(
+    (slot: GardenSlotIndex, plant: PlantSpeciesId) => {
+      setDeskGardenState((prev) => {
+        const next = setGardenSlotPlant(prev, slot, plant);
+        sceneRef.current?.updateDeskGardenState(next, slot, true);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleGardenGlazeChange = useCallback(
+    (slot: GardenSlotIndex, glaze: PotGlazeId) => {
+      setDeskGardenState((prev) => {
+        const next = setGardenSlotGlaze(prev, slot, glaze);
+        sceneRef.current?.updateDeskGardenState(next, slot, true);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleToggleStickBug = useCallback(() => {
+    setDeskGardenState((prev) => {
+      const next = setDeskGardenStickBugEnabled(prev, !prev.stickBugEnabled);
+      sceneRef.current?.updateDeskGardenState(next, null, false);
+      return next;
+    });
+  }, []);
+
+  const handleOpenGardenPanel = useCallback(() => {
+    setGardenPanelOpen(true);
+    sceneRef.current?.setSelectedGardenSlot(selectedGardenSlot);
+  }, [selectedGardenSlot]);
+
+  const handleCloseGardenPanel = useCallback(() => {
+    setGardenPanelOpen(false);
+    sceneRef.current?.setSelectedGardenSlot(null);
   }, []);
 
   const handleLightingMood = useCallback((mood: LightingMoodId) => {
@@ -704,6 +782,11 @@ export default function App() {
       data-snowglobe-beads={snowGlobeState.tree.beads}
       data-snowglobe-snowman-stage={snowGlobeState.snowman.stage}
       data-snowglobe-hat={snowGlobeState.snowman.hat}
+      data-garden-open={String(gardenPanelOpen)}
+      data-garden-slot={selectedGardenSlot}
+      data-garden-plants={deskGardenState.slots.map((s) => s.plant).join(',')}
+      data-garden-glazes={deskGardenState.slots.map((s) => s.glaze).join(',')}
+      data-garden-stickbug={deskGardenState.stickBugEnabled ? 'on' : 'off'}
       data-hud-collapsed={String(hudCollapsed)}
     >
       {/* Dedicated isolated WebGL canvas mount */}
@@ -802,6 +885,22 @@ export default function App() {
             Войти в снежный шар
           </button>
         </div>
+      )}
+
+      {/* Contextual Botanical Planting Panel when Inspecting the L-Shaped Corner Desk Garden */}
+      {!snowGlobeOpen && cameraPreset === 'garden' && !hudCollapsed && (
+        <DeskGardenHud
+          open={gardenPanelOpen}
+          state={deskGardenState}
+          selectedSlot={selectedGardenSlot}
+          potClickSeq={gardenPotClickSeq}
+          onSelectSlot={handleSelectGardenSlot}
+          onPlantChange={handleGardenPlantChange}
+          onGlazeChange={handleGardenGlazeChange}
+          onToggleStickBug={handleToggleStickBug}
+          onOpen={handleOpenGardenPanel}
+          onClose={handleCloseGardenPanel}
+        />
       )}
 
       {/* Snow Globe Alcove Customization Studio vs Desk Book Control Dock */}
