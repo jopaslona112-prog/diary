@@ -80,6 +80,35 @@ export const PAPER_RUSTLE_LIMITS = {
   maxCascadeVoices: 3,
 } as const;
 
+export interface PageTurnAudioTrigger {
+  isCover: boolean;
+  direction: PageTurnDirection;
+  pageCount: number;
+}
+
+/**
+ * Resolves whether a spread transition in BookScene is a real page turn that should
+ * play the muffled paper-rustling sound, and derives its directional/cover parameters.
+ * Returns null when playAudio is false or the clamped spread did not change.
+ */
+export function resolvePageTurnAudioTrigger(
+  prevSpread: number,
+  targetSpread: number,
+  leafCount: number,
+  playAudio: boolean = true,
+): PageTurnAudioTrigger | null {
+  if (!playAudio || leafCount <= 0) return null;
+  const clamped = Math.max(0, Math.min(leafCount, Math.round(targetSpread)));
+  if (clamped === prevSpread) return null;
+
+  const direction: PageTurnDirection = clamped > prevSpread ? 1 : -1;
+  const pageCount = Math.abs(clamped - prevSpread);
+  const isCover =
+    clamped === 0 || prevSpread === 0 || clamped === leafCount || prevSpread === leafCount;
+
+  return { isCover, direction, pageCount };
+}
+
 /**
  * Computes a short, warm, muffled acoustic schedule for turning 1 or more journal pages
  * (or opening/closing the velvet hardcover).
@@ -102,20 +131,20 @@ export function computePageRustleSchedule(options: PageRustleOptions = {}): Page
     const delaySec = i * 0.068;
 
     const durationSec = isCover
-      ? 0.30 + jitter * 0.02
-      : 0.215 + jitter * 0.022 - i * 0.012;
+      ? 0.29 + jitter * 0.02
+      : 0.21 + jitter * 0.02 - i * 0.012;
 
     const bandpassStartHz = isCover
-      ? 440 + jitter * 35
-      : 1080 + jitter * 115;
+      ? 420 + jitter * 32
+      : 1120 + jitter * 110;
 
     const bandpassEndHz = isCover
-      ? 230 + jitter * 20
-      : 590 + jitter * 65;
+      ? 210 + jitter * 18
+      : 560 + jitter * 60;
 
     const lowpassCutoffHz = isCover
-      ? 1260 + jitter * 90
-      : 1980 + jitter * 140;
+      ? 1180 + jitter * 85
+      : 1860 + jitter * 135;
 
     // Right-to-left sweep on forward turn (+1), left-to-right on backward turn (-1)
     const panSpan = isCover ? 0.18 : 0.26;
@@ -127,17 +156,17 @@ export function computePageRustleSchedule(options: PageRustleOptions = {}): Page
       durationSec,
       bandpassStartHz,
       bandpassEndHz,
-      bandpassQ: isCover ? 0.95 : 1.35,
+      bandpassQ: isCover ? 0.8 : 0.88,
       lowpassCutoffHz,
-      peakGain: (isCover ? 0.24 : 0.19) * cascadeDecay,
+      peakGain: (isCover ? 0.64 : 0.56) * cascadeDecay,
       panStart,
       panEnd,
       bufferSlot: slot,
       playbackRate: 1 + jitter * 0.065,
-      settleGain: (isCover ? 0.11 : 0.036) * cascadeDecay,
-      settleStartHz: isCover ? 112 : 165,
-      settleEndHz: isCover ? 46 : 74,
-      settleAtRatio: isCover ? 0.56 : 0.68,
+      settleGain: (isCover ? 0.16 : 0.075) * cascadeDecay,
+      settleStartHz: isCover ? 112 : 168,
+      settleEndHz: isCover ? 46 : 72,
+      settleAtRatio: isCover ? 0.56 : 0.66,
     });
   }
 
@@ -241,7 +270,7 @@ export function generateMuffledPaperRustleSamples(
     if (abs > peak) peak = abs;
   }
 
-  const targetPeak = isCover ? 0.62 : 0.54;
+  const targetPeak = isCover ? 0.68 : 0.65;
   if (peak > 1e-6) {
     const scale = targetPeak / peak;
     for (let i = 0; i < sampleCount; i++) {

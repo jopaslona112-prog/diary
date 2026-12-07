@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { PaperAudioSynth } from './audioSynth';
+import { resolvePageTurnAudioTrigger } from './paperAudioMath';
 import type { BookLeafSpec } from './bookData';
 import {
   BOOK_DIMENSIONS,
@@ -1304,13 +1305,17 @@ export class BookScene {
     );
   }
 
-  public goToSpread(targetSpread: number, playAudio: boolean = true): void {
+  public goToSpread(targetSpread: number, playAudio: boolean = true): boolean {
     const clamped = clampSpread(targetSpread, this.leaves.length);
-    if (clamped === this.currentSpread) return;
+    if (clamped === this.currentSpread) return false;
 
     const prevSpread = this.currentSpread;
-    const direction = clamped > prevSpread ? 1 : -1;
-    const pageCount = Math.abs(clamped - prevSpread);
+    const audioTrigger = resolvePageTurnAudioTrigger(
+      prevSpread,
+      clamped,
+      this.leaves.length,
+      playAudio,
+    );
 
     const movingCover =
       clamped === 0 ||
@@ -1329,12 +1334,8 @@ export class BookScene {
       leaf.targetHoverLift = 0;
     });
 
-    if (playAudio) {
-      this.audio.playPageTurn({
-        isCover: movingCover,
-        direction,
-        pageCount,
-      });
+    if (audioTrigger) {
+      this.audio.playPageTurn(audioTrigger);
     }
 
     // Sync living-page music & Spotify scanner across spread transitions
@@ -1372,14 +1373,15 @@ export class BookScene {
 
     this.callbacks.onSpreadChange(this.currentSpread, this.leaves.length);
     this.requestRender();
+    return true;
   }
 
-  public nextSpread(): void {
-    this.goToSpread(this.currentSpread + 1, true);
+  public nextSpread(): boolean {
+    return this.goToSpread(this.currentSpread + 1, true);
   }
 
-  public prevSpread(): void {
-    this.goToSpread(this.currentSpread - 1, true);
+  public prevSpread(): boolean {
+    return this.goToSpread(this.currentSpread - 1, true);
   }
 
   public stepReadingPage(direction: 'next' | 'prev'): void {
@@ -1707,12 +1709,12 @@ export class BookScene {
     this.requestRender();
   }
 
-  public setAudioEnabled(enabled: boolean): void {
+  public setAudioEnabled(enabled: boolean, unlockNow: boolean = true): void {
     this.userAudioEnabled = enabled;
     this.audio.setEnabled(enabled);
     this.livingMusic.setAudioEnabled(enabled);
     this.troyAudio.setEnabled(this.snowGlobeOpen ? false : enabled);
-    if (enabled) {
+    if (enabled && unlockNow) {
       this.audio.unlock();
     }
     this.emitSnowfallAmbientState(this.snowfallAmbientAudio.setAudioEnabled(enabled));

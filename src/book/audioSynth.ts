@@ -135,7 +135,7 @@ export class PaperAudioSynth {
     source.buffer = pool[voice.bufferSlot % pool.length];
     source.playbackRate.setValueAtTime(voice.playbackRate, startTime);
 
-    // Sweeping mid-band paper arc resonance
+    // Sweeping mid-band paper-fiber rustle resonance
     const bandpass = ctx.createBiquadFilter();
     bandpass.type = 'bandpass';
     bandpass.frequency.setValueAtTime(voice.bandpassStartHz, startTime);
@@ -145,6 +145,15 @@ export class PaperAudioSynth {
     );
     bandpass.Q.setValueAtTime(voice.bandpassQ, startTime);
 
+    // Parallel warm low-mid paper body layer (soft air-displacement of thick journal cotton paper)
+    const bodyLowpass = ctx.createBiquadFilter();
+    bodyLowpass.type = 'lowpass';
+    bodyLowpass.frequency.setValueAtTime(isCover ? 480 : 760, startTime);
+    bodyLowpass.Q.setValueAtTime(0.6, startTime);
+
+    const bodyMix = ctx.createGain();
+    bodyMix.gain.setValueAtTime(isCover ? 0.52 : 0.42, startTime);
+
     // Warm muffling low-pass filter so the paper rustle stays cozy, intimate & never hissy
     const lowpass = ctx.createBiquadFilter();
     lowpass.type = 'lowpass';
@@ -153,13 +162,16 @@ export class PaperAudioSynth {
 
     // Smooth click-free envelope
     const gain = ctx.createGain();
-    const attackSec = Math.min(0.032, voice.durationSec * 0.16);
+    const attackSec = Math.min(0.028, voice.durationSec * 0.14);
     gain.gain.setValueAtTime(0.0001, startTime);
     gain.gain.linearRampToValueAtTime(voice.peakGain, startTime + attackSec);
     gain.gain.exponentialRampToValueAtTime(0.0001, endTime);
 
     source.connect(bandpass);
     bandpass.connect(lowpass);
+    source.connect(bodyLowpass);
+    bodyLowpass.connect(bodyMix);
+    bodyMix.connect(lowpass);
 
     if (typeof ctx.createStereoPanner === 'function') {
       const panner = ctx.createStereoPanner();
@@ -222,7 +234,7 @@ export class PaperAudioSynth {
 
     const triggerNow = (activeCtx: AudioContext) => {
       if (!this.enabled || activeCtx !== this.ctx) return;
-      const now = activeCtx.currentTime;
+      const now = activeCtx.currentTime + 0.008;
       for (let i = 0; i < schedule.voices.length; i++) {
         this.scheduleVoice(activeCtx, now, schedule.isCover, schedule.voices[i]);
       }

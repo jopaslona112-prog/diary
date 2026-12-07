@@ -7,6 +7,7 @@ import {
   DEFAULT_AUDIO_VOLUME,
   generateMuffledPaperRustleSamples,
   PAPER_RUSTLE_LIMITS,
+  resolvePageTurnAudioTrigger,
 } from './paperAudioMath';
 
 test('computePageRustleSchedule produces short, warm muffled paper profiles with directional stereo sweep', () => {
@@ -103,4 +104,37 @@ test('clampAudioVolume and computePerceptualAudioGain provide bounded, monotonic
   // Concave perceptual curve (pow 1.65) keeps mid-slider quieter than linear 0.5
   assert.ok(g50 < 0.4, `Expected perceptual mid-volume gain < 0.4, got ${g50}`);
 });
+
+test('resolvePageTurnAudioTrigger fires only on real spread changes when playAudio is enabled', () => {
+  // No-op & clamped edge turns must stay silent
+  assert.equal(resolvePageTurnAudioTrigger(2, 2, 7, true), null);
+  assert.equal(resolvePageTurnAudioTrigger(0, -1, 7, true), null);
+  assert.equal(resolvePageTurnAudioTrigger(7, 8, 7, true), null);
+  assert.equal(resolvePageTurnAudioTrigger(2, 3, 7, false), null);
+
+  // Inner forward and backward page turns
+  assert.deepEqual(resolvePageTurnAudioTrigger(2, 3, 7, true), {
+    isCover: false,
+    direction: 1,
+    pageCount: 1,
+  });
+  assert.deepEqual(resolvePageTurnAudioTrigger(4, 2, 7, true), {
+    isCover: false,
+    direction: -1,
+    pageCount: 2,
+  });
+
+  // Hardcover open and close turns
+  assert.deepEqual(resolvePageTurnAudioTrigger(0, 1, 7, true), {
+    isCover: true,
+    direction: 1,
+    pageCount: 1,
+  });
+  assert.deepEqual(resolvePageTurnAudioTrigger(6, 7, 7, true), {
+    isCover: true,
+    direction: 1,
+    pageCount: 1,
+  });
+});
+
 

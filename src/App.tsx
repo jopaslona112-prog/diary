@@ -218,7 +218,7 @@ export default function App() {
     });
     sceneRef.current = bookScene;
     bookScene.setAudioVolume(initialAudioRef.current.volume);
-    bookScene.setAudioEnabled(initialAudioRef.current.enabled);
+    bookScene.setAudioEnabled(initialAudioRef.current.enabled, false);
 
     void loadSavedCustomLeaves().then((saved) => {
       if (cancelled || saved.length === 0) return;
