@@ -100,6 +100,8 @@ test('snow globe state round-trips all expanded options through storage and sani
   };
 
   const state = createDefaultSnowGlobeState();
+  assert.equal(state.snowfallEnabled, true);
+  state.snowfallEnabled = false;
   state.tree.stage = 3;
   state.tree.topper = 'star';
   state.tree.garland = 'candles';
@@ -135,6 +137,7 @@ test('snow globe state round-trips all expanded options through storage and sani
   assert.ok(map.has(SNOWGLOBE_STORAGE_KEY));
 
   const restored = loadSnowGlobeState(mockStorage);
+  assert.equal(restored.snowfallEnabled, false);
   assert.equal(restored.tree.stage, 3);
   assert.equal(restored.tree.garland, 'candles');
   assert.equal(restored.tree.beads, 'gold-beads');
@@ -149,6 +152,7 @@ test('snow globe state round-trips all expanded options through storage and sani
   assert.equal(restored.snowman.accessory, 'cocoa');
 
   const fallback = parseSnowGlobeState('{not valid json');
+  assert.equal(fallback.snowfallEnabled, true);
   assert.equal(fallback.tree.stage, 1);
   assert.equal(fallback.snowman.stage, 0);
   assert.equal(fallback.tree.beads, 'none');
@@ -166,6 +170,7 @@ test('snow globe state round-trips all expanded options through storage and sani
       snowman: { stage: -3, hat: 'invalid', scarf: 'nope', accessory: 'weird' },
     }),
   );
+  assert.equal(sanitized.snowfallEnabled, true);
   assert.equal(sanitized.tree.stage, 3);
   assert.equal(sanitized.tree.topper, 'none');
   assert.equal(sanitized.tree.beads, 'none');

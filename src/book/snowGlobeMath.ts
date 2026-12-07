@@ -60,6 +60,7 @@ export interface SnowmanState {
 
 export interface SnowGlobeState {
   version: 1;
+  snowfallEnabled: boolean;
   tree: TreeState;
   snowman: SnowmanState;
 }
@@ -124,8 +125,8 @@ export const SNOWGLOBE_DESK_PLACEMENT = {
   domeCenterY: 0.56,
   miniatureFloorY: 0.225,
   miniatureScale: 0.145,
-  inspectCameraPos: [2.72, 1.14, 0.94] as readonly [number, number, number],
-  inspectCameraTarget: [3.58, 0.54, -0.34] as readonly [number, number, number],
+  inspectCameraPos: [2.88, 1.06, 1.24] as readonly [number, number, number],
+  inspectCameraTarget: [3.58, 0.44, -0.34] as readonly [number, number, number],
   enterDistanceThreshold: 2.38,
 } as const;
 
@@ -188,6 +189,7 @@ const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export function createDefaultSnowGlobeState(): SnowGlobeState {
   return {
     version: 1,
+    snowfallEnabled: true,
     tree: {
       stage: 1,
       topper: 'none',
@@ -240,30 +242,30 @@ export function getTreeDimensions(stage: TreeStage): TreeDimensions {
       };
     case 1:
       return {
-        totalHeight: 1.54,
-        trunkHeight: 0.32,
-        foliageBottomY: 0.30,
-        foliageTopY: 1.50,
+        totalHeight: 1.56,
+        trunkHeight: 0.38,
+        foliageBottomY: 0.38,
+        foliageTopY: 1.52,
         baseRadius: 0.66,
         tierCount: 4,
       };
     case 2:
       return {
-        totalHeight: 2.18,
-        trunkHeight: 0.38,
-        foliageBottomY: 0.34,
-        foliageTopY: 2.14,
+        totalHeight: 2.22,
+        trunkHeight: 0.42,
+        foliageBottomY: 0.42,
+        foliageTopY: 2.18,
         baseRadius: 0.90,
         tierCount: 6,
       };
     case 3:
     default:
       return {
-        totalHeight: 2.74,
-        trunkHeight: 0.42,
-        foliageBottomY: 0.38,
-        foliageTopY: 2.70,
-        baseRadius: 1.08,
+        totalHeight: 2.78,
+        trunkHeight: 0.46,
+        foliageBottomY: 0.46,
+        foliageTopY: 2.74,
+        baseRadius: 1.06,
         tierCount: 8,
       };
   }
@@ -279,7 +281,7 @@ export function evaluateTreeOuterRadius(heightNorm: number, stage: TreeStage): n
   if (dims.tierCount <= 0) return 0.14;
   const t = clamp(heightNorm, 0, 1);
   const taper = Math.pow(1 - t * 0.91, 1.06);
-  const tierWave = 1 + 0.055 * Math.sin(t * dims.tierCount * Math.PI * 2 - Math.PI * 0.45);
+  const tierWave = 1 + 0.045 * Math.sin(t * dims.tierCount * Math.PI * 2 - Math.PI * 0.45);
   return Math.max(0.08, dims.baseRadius * taper * tierWave);
 }
 
@@ -297,9 +299,9 @@ export function computeOrnamentLocalPosition(
   stage: TreeStage,
 ): OrnamentLocalPosition {
   const dims = getTreeDimensions(stage);
-  const t = clamp(ornament.heightNorm, 0.08, 0.91);
+  const t = clamp(ornament.heightNorm, 0.09, 0.90);
   const y = dims.foliageBottomY + t * (dims.foliageTopY - dims.foliageBottomY);
-  const radius = evaluateTreeOuterRadius(t, stage) + 0.038;
+  const radius = evaluateTreeOuterRadius(t, stage) + 0.068;
   const outX = Math.cos(ornament.angleRad);
   const outZ = Math.sin(ornament.angleRad);
   return {
@@ -500,7 +502,12 @@ export function parseSnowGlobeState(raw: string | null | undefined): SnowGlobeSt
           : defaults.snowman.rosyCheeks,
     };
 
-    return { version: 1, tree, snowman };
+    const snowfallEnabled =
+      typeof parsed.snowfallEnabled === 'boolean'
+        ? parsed.snowfallEnabled
+        : defaults.snowfallEnabled;
+
+    return { version: 1, snowfallEnabled, tree, snowman };
   } catch {
     return defaults;
   }

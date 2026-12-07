@@ -14,8 +14,8 @@ import {
   getSnowflakeSpriteTexture,
 } from './snowGlobeModels';
 import {
+  getFrostedPineNeedleTexture,
   getPineBarkTexture,
-  getPineNeedleTexture,
   getWoodPlankTexture,
 } from './snowGlobeTextures';
 
@@ -194,7 +194,6 @@ export function createSnowGlobeSanctuaryRig(options: {
   // Shared cozy nook materials
   const woodTex = getWoodPlankTexture();
   const barkTex = getPineBarkTexture();
-  const needleTex = getPineNeedleTexture();
   const glowSpriteTex = createWarmGlowSpriteTexture();
   disposableTexs.push(glowSpriteTex);
 
@@ -415,15 +414,18 @@ export function createSnowGlobeSanctuaryRig(options: {
     scene.add(log);
   }
 
-  // 2d. Realistic Multi-Branch Snow-Dusted Forest Spruces Framing the Twilight Perimeter
+  // 2d. Realistic Multi-Branch Snow-Frosted Forest Spruces Framing the Twilight Perimeter
+  const bgFrostedNeedleTex = getFrostedPineNeedleTexture();
   const bgPineDarkMat = new THREE.MeshStandardMaterial({
-    map: needleTex,
-    color: 0x2f4d3b,
+    map: bgFrostedNeedleTex,
+    color: 0x9ab3a8,
+    vertexColors: true,
     roughness: 0.94,
   });
   const bgPineMidMat = new THREE.MeshStandardMaterial({
-    map: needleTex,
-    color: 0x3f614b,
+    map: bgFrostedNeedleTex,
+    color: 0xb2cabf,
+    vertexColors: true,
     roughness: 0.92,
   });
   const bgTrunkMat = new THREE.MeshStandardMaterial({
@@ -431,18 +433,13 @@ export function createSnowGlobeSanctuaryRig(options: {
     color: 0x6b5442,
     roughness: 0.95,
   });
-  const bgSnowTipMat = new THREE.MeshStandardMaterial({
-    color: 0xb4c2d8,
-    roughness: 0.94,
-  });
   const boulderMat = new THREE.MeshStandardMaterial({ color: 0x3b3d46, roughness: 0.94 });
-  disposableMats.push(bgPineDarkMat, bgPineMidMat, bgTrunkMat, bgSnowTipMat, boulderMat);
+  disposableMats.push(bgPineDarkMat, bgPineMidMat, bgTrunkMat, boulderMat);
 
   const bgTrunkGeom = new THREE.CylinderGeometry(0.08, 0.22, 3.8, 7);
-  const bgBoughWide = createSpruceBoughGeometry(1.38, 0.92, 0.24);
-  const bgBoughMid = createSpruceBoughGeometry(1.05, 0.72, 0.20);
-  const bgBoughTop = createSpruceBoughGeometry(0.68, 0.48, 0.16);
-  const bgSnowSmall = createSpruceBoughGeometry(0.46, 0.36, 0.08);
+  const bgBoughWide = createSpruceBoughGeometry(1.42, 0.96, 0.24);
+  const bgBoughMid = createSpruceBoughGeometry(1.08, 0.76, 0.20);
+  const bgBoughTop = createSpruceBoughGeometry(0.70, 0.50, 0.16);
   const bgLeaderGeom = new THREE.ConeGeometry(0.24, 0.72, 7);
   const bgBoulderGeom = new THREE.DodecahedronGeometry(0.68, 1);
   const bgRockSnowGeom = new THREE.SphereGeometry(0.56, 10, 8);
@@ -451,7 +448,6 @@ export function createSnowGlobeSanctuaryRig(options: {
     bgBoughWide,
     bgBoughMid,
     bgBoughTop,
-    bgSnowSmall,
     bgLeaderGeom,
     bgBoulderGeom,
     bgRockSnowGeom,
@@ -471,11 +467,12 @@ export function createSnowGlobeSanctuaryRig(options: {
     bgTree.add(trunk);
 
     const whorlSpecs: Array<{ y: number; geom: THREE.BufferGeometry; count: number; pitch: number }> = [
-      { y: 1.05, geom: bgBoughWide, count: 6, pitch: 0.32 },
-      { y: 1.80, geom: bgBoughWide, count: 6, pitch: 0.28 },
-      { y: 2.52, geom: bgBoughMid, count: 6, pitch: 0.24 },
-      { y: 3.16, geom: bgBoughMid, count: 5, pitch: 0.20 },
-      { y: 3.72, geom: bgBoughTop, count: 5, pitch: 0.16 },
+      { y: 0.72, geom: bgBoughWide, count: 6, pitch: 0.26 },
+      { y: 1.38, geom: bgBoughWide, count: 6, pitch: 0.30 },
+      { y: 2.04, geom: bgBoughMid, count: 6, pitch: 0.27 },
+      { y: 2.68, geom: bgBoughMid, count: 6, pitch: 0.23 },
+      { y: 3.26, geom: bgBoughTop, count: 5, pitch: 0.19 },
+      { y: 3.78, geom: bgBoughTop, count: 5, pitch: 0.15 },
     ];
 
     whorlSpecs.forEach((w, wi) => {
@@ -485,18 +482,6 @@ export function createSnowGlobeSanctuaryRig(options: {
         bough.position.y = w.y * hScale;
         bough.rotation.set(w.pitch, ba, 0);
         bgTree.add(bough);
-
-        if ((wi + b) % 2 === 0) {
-          const tipSnow = new THREE.Mesh(bgSnowSmall, bgSnowTipMat);
-          const tipR = (wi < 2 ? 0.74 : wi < 4 ? 0.56 : 0.34);
-          tipSnow.position.set(
-            Math.sin(ba) * tipR,
-            w.y * hScale - 0.06,
-            Math.cos(ba) * tipR,
-          );
-          tipSnow.rotation.set(w.pitch * 0.7, ba, 0);
-          bgTree.add(tipSnow);
-        }
       }
     });
 
@@ -557,29 +542,56 @@ export function createSnowGlobeSanctuaryRig(options: {
   scene.add(moundRig.group);
 
   // -------------------------------------------------------------------------
-  // 4. Gentle Peaceful Falling Snow + Warm Golden Floating Light Motes
+  // 4. Toggleable Two-Layer Falling Snow + Warm Golden Floating Light Motes
   // -------------------------------------------------------------------------
-  const flakeCount = options.isSoftwareGl ? 150 : 280;
-  const alcoveSnow = createAlcoveSnowField(flakeCount, 5.2, 0.04, 5.6, 9031);
+  const snowflakeTex = getSnowflakeSpriteTexture();
+  const flakeCount = options.isSoftwareGl ? 170 : 320;
+  const alcoveSnow = createAlcoveSnowField(flakeCount, 5.4, 0.04, 5.6, 9031);
   const snowGeom = new THREE.BufferGeometry();
   const snowPosAttr = new THREE.BufferAttribute(alcoveSnow.positions, 3);
   snowGeom.setAttribute('position', snowPosAttr);
   disposableGeoms.push(snowGeom);
 
   const snowMat = new THREE.PointsMaterial({
-    map: getSnowflakeSpriteTexture(),
-    size: 0.088,
+    map: snowflakeTex,
+    size: 0.108,
     sizeAttenuation: true,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.96,
     depthWrite: false,
-    color: 0xfff8ee,
+    color: 0xffffff,
   });
   disposableMats.push(snowMat);
 
   const snowPoints = new THREE.Points(snowGeom, snowMat);
   snowPoints.renderOrder = 8;
   scene.add(snowPoints);
+
+  // Foreground gentle bokeh flakes for atmospheric depth inside the glass globe
+  const nearFlakeCount = options.isSoftwareGl ? 56 : 110;
+  const nearSnow = createAlcoveSnowField(nearFlakeCount, 3.8, 0.22, 4.9, 13477);
+  for (let i = 0; i < nearSnow.count; i++) {
+    nearSnow.speeds[i] *= 0.78;
+  }
+  const nearSnowGeom = new THREE.BufferGeometry();
+  const nearSnowPosAttr = new THREE.BufferAttribute(nearSnow.positions, 3);
+  nearSnowGeom.setAttribute('position', nearSnowPosAttr);
+  disposableGeoms.push(nearSnowGeom);
+
+  const nearSnowMat = new THREE.PointsMaterial({
+    map: snowflakeTex,
+    size: 0.174,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.70,
+    depthWrite: false,
+    color: 0xf2f7ff,
+  });
+  disposableMats.push(nearSnowMat);
+
+  const nearSnowPoints = new THREE.Points(nearSnowGeom, nearSnowMat);
+  nearSnowPoints.renderOrder = 9;
+  scene.add(nearSnowPoints);
 
   // Subtle warm golden light motes drifting inside the overhead shaft
   const moteCount = options.isSoftwareGl ? 24 : 46;
@@ -608,14 +620,17 @@ export function createSnowGlobeSanctuaryRig(options: {
   });
   disposableMats.push(moteMat);
   const motePoints = new THREE.Points(moteGeom, moteMat);
-  motePoints.renderOrder = 9;
+  motePoints.renderOrder = 10;
   scene.add(motePoints);
 
   let targetTreeLight = 0.85;
+  let snowfallEnabled = true;
+  let snowFade = 1;
 
   return {
     scene,
     syncState(state: SnowGlobeState) {
+      snowfallEnabled = state.snowfallEnabled;
       treeRig.syncState(state.tree);
       snowmanRig.syncState(state.snowman);
       moundRig.syncSnowmanStage(state.snowman.stage);
@@ -661,8 +676,24 @@ export function createSnowGlobeSanctuaryRig(options: {
     },
     update(dt: number, elapsedSec: number) {
       beamMat.uniforms.uTime.value = elapsedSec;
-      stepAlcoveSnowField(alcoveSnow, dt, elapsedSec, 5.2, 0.04, 5.6);
-      snowPosAttr.needsUpdate = true;
+
+      const targetSnowFade = snowfallEnabled ? 1 : 0;
+      snowFade += (targetSnowFade - snowFade) * Math.min(1, dt * 6.5);
+      if (Math.abs(targetSnowFade - snowFade) < 0.005) {
+        snowFade = targetSnowFade;
+      }
+
+      const snowVisible = snowFade > 0.01;
+      snowPoints.visible = snowVisible;
+      nearSnowPoints.visible = snowVisible;
+      if (snowVisible) {
+        snowMat.opacity = 0.96 * snowFade;
+        nearSnowMat.opacity = 0.70 * snowFade;
+        stepAlcoveSnowField(alcoveSnow, dt, elapsedSec, 5.4, 0.04, 5.6);
+        snowPosAttr.needsUpdate = true;
+        stepAlcoveSnowField(nearSnow, dt, elapsedSec * 0.85, 3.8, 0.22, 4.9);
+        nearSnowPosAttr.needsUpdate = true;
+      }
 
       // Lazy vertical drift on golden light motes
       for (let i = 0; i < moteCount; i++) {

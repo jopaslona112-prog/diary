@@ -6,6 +6,7 @@ import {
   type LivingAudioSourceMode,
   type LivingSpreadProfile,
   type OwlWingFlapSource,
+  type SnowfallAmbientState,
   type TroyAudioProximityState,
   type TwilightOwlState,
   type WeatherOverlayMode,
@@ -111,6 +112,7 @@ export default function App() {
   const [livingAudioSource, setLivingAudioSource] = useState<LivingAudioSourceMode>('silent');
   const [spotifyEmbedOpen, setSpotifyEmbedOpen] = useState<boolean>(false);
   const [snowGlobeOpen, setSnowGlobeOpen] = useState<boolean>(false);
+  const [snowfallAmbientState, setSnowfallAmbientState] = useState<SnowfallAmbientState>('silent');
   const [snowGlobeState, setSnowGlobeState] = useState<SnowGlobeState>(() => loadSnowGlobeState());
   const [snowGlobeTab, setSnowGlobeTab] = useState<'tree' | 'snowman'>('tree');
   const [ornamentToolMode, setOrnamentToolMode] = useState<'place' | 'remove'>('place');
@@ -206,6 +208,9 @@ export default function App() {
       },
       onSnowGlobeFocusTab: (tab) => {
         setSnowGlobeTab(tab);
+      },
+      onSnowfallAmbientStateChange: (state) => {
+        setSnowfallAmbientState(state);
       },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
@@ -577,6 +582,13 @@ export default function App() {
     );
   }, [commitSnowGlobeUpdate]);
 
+  const handleToggleSnowfall = useCallback(() => {
+    commitSnowGlobeUpdate(
+      (prev) => ({ ...prev, snowfallEnabled: !prev.snowfallEnabled }),
+      { playSound: 'snow' },
+    );
+  }, [commitSnowGlobeUpdate]);
+
   // Global keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -682,6 +694,8 @@ export default function App() {
       data-page-audio-count={pageAudioCount}
       data-curtains={curtainsClosed ? 'closed' : 'open'}
       data-snowglobe-open={String(snowGlobeOpen)}
+      data-snowglobe-snowfall={snowGlobeState.snowfallEnabled ? 'on' : 'off'}
+      data-snowfall-ambient={snowfallAmbientState}
       data-snowglobe-tool={ornamentToolMode}
       data-snowglobe-tree-stage={snowGlobeState.tree.stage}
       data-snowglobe-ornaments={snowGlobeState.tree.ornaments.length}
@@ -783,7 +797,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleEnterSnowGlobe}
-            className="pointer-events-auto h-9 px-4 rounded-md bg-[#18120e]/95 border border-[#d4ad5a]/65 text-[#f7eedf] hover:bg-[#2a2018] text-xs font-medium tracking-wide shadow-[0_10px_28px_rgba(6,4,3,0.68)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#d4ad5a]"
+            className="pointer-events-auto h-10 md:h-9 px-4 rounded-xl bg-[#16100d]/95 border border-[#d8b878]/55 text-[#f7eedf] hover:bg-[#2a2018] active:bg-[#32251d] text-xs font-medium tracking-wide shadow-[0_10px_28px_rgba(6,4,3,0.68)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#d6b062]"
           >
             Войти в снежный шар
           </button>
@@ -821,6 +835,7 @@ export default function App() {
           onSetSnowmanAccessory={handleSetSnowmanAccessory}
           onSetSnowmanButtonColor={handleSetSnowmanButtonColor}
           onToggleRosyCheeks={handleToggleRosyCheeks}
+          onToggleSnowfall={handleToggleSnowfall}
           onExit={handleExitSnowGlobe}
         />
       ) : (

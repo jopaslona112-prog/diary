@@ -107,7 +107,17 @@ import {
   type SnowGlobeState,
 } from './snowGlobeMath';
 
-export type { CinemaTrackVariant, LivingAudioSourceMode, LivingSpreadProfile, OrnamentKind, SnowGlobeState };
+import { SnowfallAmbientAudio } from './snowfallAmbientAudio';
+import type { SnowfallAmbientState } from './snowfallAmbientAudioMath';
+
+export type {
+  CinemaTrackVariant,
+  LivingAudioSourceMode,
+  LivingSpreadProfile,
+  OrnamentKind,
+  SnowfallAmbientState,
+  SnowGlobeState,
+};
 
 export type CameraPresetId =
   | 'studio'
@@ -142,6 +152,7 @@ export interface BookSceneCallbacks {
   onSnowGlobeModeChange?: (open: boolean) => void;
   onSnowGlobeStateChange?: (state: SnowGlobeState) => void;
   onSnowGlobeFocusTab?: (tab: 'tree' | 'snowman') => void;
+  onSnowfallAmbientStateChange?: (state: SnowfallAmbientState) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -348,9 +359,11 @@ export class BookScene {
   private audio = new PaperAudioSynth();
   private livingMusic: LivingPagesMusicEngine;
   private troyAudio = new TroyBattleSpatialAudio();
+  private snowfallAmbientAudio = new SnowfallAmbientAudio();
   private userAudioEnabled = true;
   private readonly camRightVec = new THREE.Vector3();
   private lastTroyAudioState: TroyAudioProximityState = 'silent';
+  private lastSnowfallAmbientState: SnowfallAmbientState = 'silent';
   private lastOwlState: TwilightOwlState = 'away';
   private lastOwlIdleAttentive = false;
   private lastOwlWingFlapping = false;
@@ -1467,14 +1480,26 @@ export class BookScene {
     this.ornamentToolMode = mode;
   }
 
+  private emitSnowfallAmbientState(state: SnowfallAmbientState): void {
+    if (state !== this.lastSnowfallAmbientState) {
+      this.lastSnowfallAmbientState = state;
+      this.callbacks.onSnowfallAmbientStateChange?.(state);
+    }
+  }
+
   public updateSnowGlobeState(
     next: SnowGlobeState,
     options?: { playSound?: 'none' | 'snow' | 'chime'; bounceSnowman?: boolean; scoopMound?: boolean },
   ): void {
+    const prevSnowfall = this.snowGlobeState.snowfallEnabled;
     this.snowGlobeState = next;
     saveSnowGlobeState(next);
     this.deskSnowGlobeRig?.syncState(next);
     this.snowGlobeSanctuaryRig?.syncState(next);
+    if (next.snowfallEnabled && !prevSnowfall && this.snowGlobeOpen && this.userAudioEnabled) {
+      this.audio.unlock();
+    }
+    this.emitSnowfallAmbientState(this.snowfallAmbientAudio.setSnowfallEnabled(next.snowfallEnabled));
     if (options?.scoopMound) {
       this.snowGlobeSanctuaryRig?.triggerMoundScoop();
     }
@@ -1501,6 +1526,8 @@ export class BookScene {
 
     // Pause desk-specific audio cleanly when stepping into the quiet winter alcove
     this.troyAudio.setEnabled(false);
+    this.snowfallAmbientAudio.setSnowfallEnabled(this.snowGlobeState.snowfallEnabled);
+    this.emitSnowfallAmbientState(this.snowfallAmbientAudio.setSnowGlobeOpen(true));
 
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
@@ -1542,6 +1569,7 @@ export class BookScene {
     this.hoveringSanctuaryTarget = false;
     this.cameraTransitionActive = false;
     this.userHasOrbited = false;
+    this.emitSnowfallAmbientState(this.snowfallAmbientAudio.setSnowGlobeOpen(false));
 
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
@@ -1687,6 +1715,7 @@ export class BookScene {
     if (enabled) {
       this.audio.unlock();
     }
+    this.emitSnowfallAmbientState(this.snowfallAmbientAudio.setAudioEnabled(enabled));
     this.syncTroySpatialAudio();
     this.requestRender();
   }
@@ -1695,6 +1724,7 @@ export class BookScene {
     this.audio.setVolume(volume);
     this.livingMusic.setVolume(volume);
     this.troyAudio.setVolume(volume);
+    this.emitSnowfallAmbientState(this.snowfallAmbientAudio.setVolume(volume));
     this.syncTroySpatialAudio();
     this.requestRender();
   }
@@ -2516,6 +2546,9 @@ export class BookScene {
     if (this.snowGlobeOpen && this.snowGlobeSanctuaryRig) {
       this.elapsedSec += dt;
       this.snowGlobeSanctuaryRig.update(dt, this.elapsedSec);
+      this.emitSnowfallAmbientState(
+        this.snowfallAmbientAudio.update(this.audio.getContext(), dt, this.elapsedSec),
+      );
       this.controls.update();
       return true;
     }
@@ -2707,6 +2740,14 @@ export class BookScene {
     // 6. Update spatialized miniature battle audio inside the Troy diorama
     this.syncTroySpatialAudio();
 
+    // 7. Complete any smooth fade-out tail of the snow globe ambient wind after exiting
+    if (this.snowfallAmbientAudio.isFadingOrActive()) {
+      this.emitSnowfallAmbientState(
+        this.snowfallAmbientAudio.update(this.audio.getContext(), dt, this.elapsedSec),
+      );
+      anyActive = true;
+    }
+
     return anyActive;
   }
 
@@ -2807,6 +2848,7 @@ export class BookScene {
     this.controls.dispose();
     this.livingMusic.dispose();
     this.troyAudio.dispose();
+    this.snowfallAmbientAudio.dispose();
     this.audio.dispose();
 
     this.leaves.forEach((leaf) => {
