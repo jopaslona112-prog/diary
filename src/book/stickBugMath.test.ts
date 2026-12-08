@@ -4,8 +4,12 @@ import {
   STICK_BUG_BASE_HEIGHT,
   STICK_BUG_BONSAI_PALETTES,
   STICK_BUG_LEGS,
+  STICK_BUG_PET_REACTIONS,
   evaluateStickBugDancePose,
+  evaluateStickBugPetPose,
   getStickBugPaletteForBonsai,
+  getStickBugPetReactionMeta,
+  pickRandomStickBugReaction,
   solveStickBugLegIK,
 } from './stickBugMath';
 
@@ -75,5 +79,90 @@ test('stick bug camouflage palettes provide distinct natural bonsai-matched colo
     assert.match(pal.limbHex, /^#[0-9a-f]{6}$/i);
     assert.match(pal.jointHex, /^#[0-9a-f]{6}$/i);
     assert.match(pal.twigHex, /^#[0-9a-f]{6}$/i);
+  }
+});
+
+test('pickRandomStickBugReaction selects valid reactions and never repeats the previous one immediately', () => {
+  assert.equal(STICK_BUG_PET_REACTIONS.length, 4);
+  for (const prev of STICK_BUG_PET_REACTIONS) {
+    for (const sample of [0, 0.15, 0.49, 0.72, 0.99]) {
+      const next = pickRandomStickBugReaction(prev, () => sample);
+      assert.notEqual(next, prev, `should not repeat ${prev} at sample ${sample}`);
+      assert.ok(getStickBugPetReactionMeta(next).durationSec > 1.5);
+      assert.ok(getStickBugPetReactionMeta(next).labelRu.length > 8);
+    }
+  }
+});
+
+test('evaluateStickBugPetPose drives distinct freeze, head-turn, happy-wiggle, and shy-crouch choreography within safe IK bounds', () => {
+  // Freeze suppresses dance weight nearly to zero and lowers body along perch
+  const freezePose = evaluateStickBugPetPose(1.12, {
+    activeReaction: 'freeze',
+    reactionElapsed: 1.0,
+    reactionDuration: 2.35,
+    strokePulse: 0,
+    hovered: false,
+  });
+  assert.ok(freezePose.danceWeight < 0.1, 'freeze should almost completely still the dance');
+  assert.ok(freezePose.bodyOffset.y < STICK_BUG_BASE_HEIGHT - 0.008);
+
+  // Head-turn rotates head decisively toward the viewer (+X => positive headYaw)
+  const turnPose = evaluateStickBugPetPose(1.12, {
+    activeReaction: 'head-turn',
+    reactionElapsed: 1.0,
+    reactionDuration: 2.45,
+    strokePulse: 0,
+    hovered: false,
+  });
+  assert.ok(turnPose.headYaw > 0.7, 'head-turn should clearly turn the head toward the user');
+  assert.ok(Math.abs(turnPose.headRoll) > 0.1, 'head-turn adds an inquisitive tilt');
+
+  // Shy-crouch dips low during early phase and stretches tall in second half
+  const crouchEarly = evaluateStickBugPetPose(1.12, {
+    activeReaction: 'shy-crouch',
+    reactionElapsed: 0.6,
+    reactionDuration: 2.3,
+    strokePulse: 0,
+    hovered: false,
+  });
+  const crouchLate = evaluateStickBugPetPose(1.12, {
+    activeReaction: 'shy-crouch',
+    reactionElapsed: 1.65,
+    reactionDuration: 2.3,
+    strokePulse: 0,
+    hovered: false,
+  });
+  assert.ok(crouchLate.bodyOffset.y > crouchEarly.bodyOffset.y + 0.015, 'shy-crouch should rise into a stretch');
+
+  // Immediate stroke pulse dips body smoothly on touch impact
+  const stroked = evaluateStickBugPetPose(0.5, {
+    activeReaction: 'happy-wiggle',
+    reactionElapsed: 0.12,
+    reactionDuration: 2.65,
+    strokePulse: 0.5,
+    hovered: false,
+  });
+  assert.ok(stroked.strokeSquash > 0.01);
+
+  // Every reaction pose stays cleanly solvable by 2-bone IK
+  for (const kind of STICK_BUG_PET_REACTIONS) {
+    const meta = getStickBugPetReactionMeta(kind);
+    const pose = evaluateStickBugPetPose(2.3, {
+      activeReaction: kind,
+      reactionElapsed: meta.durationSec * 0.45,
+      reactionDuration: meta.durationSec,
+      strokePulse: 0.25,
+      hovered: true,
+    });
+    for (const leg of STICK_BUG_LEGS) {
+      const hip = {
+        x: pose.bodyOffset.x + leg.hipLocal.x,
+        y: pose.bodyOffset.y + leg.hipLocal.y,
+        z: pose.bodyOffset.z + leg.hipLocal.z,
+      };
+      const ik = solveStickBugLegIK(hip, leg.footAnchor, leg.femurLen, leg.tibiaLen, leg.kneePole);
+      assert.ok(Number.isFinite(ik.knee.x) && Number.isFinite(ik.knee.y) && Number.isFinite(ik.knee.z));
+      assert.ok(ik.knee.y > 0.015, `knee remains elevated during ${kind} for ${leg.id}`);
+    }
   }
 });

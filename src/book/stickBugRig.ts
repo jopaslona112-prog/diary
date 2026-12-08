@@ -1,19 +1,26 @@
 import * as THREE from 'three';
 import {
   STICK_BUG_LEGS,
-  evaluateStickBugDancePose,
+  evaluateStickBugPetPose,
   getStickBugPaletteForBonsai,
+  getStickBugPetReactionMeta,
+  pickRandomStickBugReaction,
   solveStickBugLegIK,
   type StickBugBonsaiSpecies,
   type StickBugCamouflagePalette,
   type StickBugLegSpec,
+  type StickBugPetReactionKind,
   type Vec3,
 } from './stickBugMath';
 
 export interface StickBugRig {
   root: THREE.Group;
   hitProxy: THREE.Mesh;
+  pet: (forcedReaction?: StickBugPetReactionKind) => StickBugPetReactionKind | null;
   triggerExcitement: () => void;
+  setHovered: (hovered: boolean) => void;
+  getActiveReaction: () => StickBugPetReactionKind | 'idle';
+  getPetCount: () => number;
   setBonsaiSpecies: (species: StickBugBonsaiSpecies) => void;
   setVisible: (visible: boolean) => void;
   isVisible: () => boolean;
@@ -511,16 +518,94 @@ export function createStickBugRig(options: {
     return { spec, coxa, femur, knee, tibia, tarsus, clawPad };
   });
 
-  const proxyGeo = new THREE.BoxGeometry(0.16, 0.18, 0.28);
+  // Generous invisible tap/click proxy around the stick bug & apex twig so mobile taps and desktop clicks never miss
+  const proxyGeo = new THREE.BoxGeometry(0.32, 0.34, 0.44);
   disposables.push(proxyGeo);
   const hitProxy = new THREE.Mesh(proxyGeo, hitMat);
-  hitProxy.position.set(0, 0.072, 0.02);
+  hitProxy.position.set(0, 0.075, 0.025);
   hitProxy.userData.isStickBug = true;
   root.add(hitProxy);
 
-  let excitement = 0;
+  // Subtle 3D floating warm motes rising gently from the stick bug's back when petted (zero per-frame GC)
+  interface PetMoteRuntime {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    age: number;
+    life: number;
+    startX: number;
+    startY: number;
+    startZ: number;
+    velX: number;
+    velY: number;
+    velZ: number;
+    phase: number;
+    baseScale: number;
+  }
+
+  const moteGeo = new THREE.OctahedronGeometry(0.0074, 0);
+  disposables.push(moteGeo);
+  const petMotes: PetMoteRuntime[] = [];
+  for (let i = 0; i < 7; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xf4d98c,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    disposables.push(mat);
+    const mesh = new THREE.Mesh(moteGeo, mat);
+    mesh.visible = false;
+    root.add(mesh);
+    petMotes.push({
+      mesh,
+      mat,
+      age: 99,
+      life: 1,
+      startX: 0,
+      startY: 0.09,
+      startZ: 0,
+      velX: 0,
+      velY: 0.06,
+      velZ: 0,
+      phase: i * 1.15,
+      baseScale: 0.72 + (i % 3) * 0.24,
+    });
+  }
+
+  let activeReaction: StickBugPetReactionKind | null = null;
+  let lastReaction: StickBugPetReactionKind | null = null;
+  let reactionElapsed = 0;
+  let reactionDuration = 0;
+  let strokePulse = 0;
+  let hovered = false;
+  let petCount = 0;
   let visibleState = true;
   let currentSpecies: StickBugBonsaiSpecies = initialSpecies;
+
+  const spawnPetMotes = (reaction: StickBugPetReactionKind) => {
+    const meta = getStickBugPetReactionMeta(reaction);
+    const count = reaction === 'freeze' ? 4 : 7;
+    for (let i = 0; i < petMotes.length; i++) {
+      const mote = petMotes[i];
+      if (i >= count) {
+        mote.age = mote.life + 1;
+        mote.mesh.visible = false;
+        continue;
+      }
+      const spread = (i - (count - 1) * 0.5) / Math.max(1, count - 1);
+      mote.age = -i * 0.045;
+      mote.life = reaction === 'freeze' ? 0.75 : 1.08 + (i % 3) * 0.16;
+      mote.startX = (i % 2 === 0 ? 1 : -1) * (0.008 + (i % 3) * 0.006);
+      mote.startY = 0.092 + (i % 2) * 0.01;
+      mote.startZ = spread * 0.088 + 0.01;
+      mote.velX = (i % 2 === 0 ? 1 : -1) * 0.014;
+      mote.velY = reaction === 'freeze' ? 0.036 : 0.068 + (i % 3) * 0.014;
+      mote.velZ = spread * 0.034;
+      mote.mat.color.set(meta.moteColorHex);
+      mote.mat.opacity = 0;
+      mote.mesh.visible = false;
+    }
+  };
 
   const setBonsaiSpecies = (species: StickBugBonsaiSpecies) => {
     if (species === currentSpecies) return;
@@ -551,33 +636,80 @@ export function createStickBugRig(options: {
     visibleState = visible;
     root.visible = visible;
     hitProxy.visible = visible;
+    if (!visible) {
+      hovered = false;
+      activeReaction = null;
+      strokePulse = 0;
+      for (const mote of petMotes) {
+        mote.age = mote.life + 1;
+        mote.mesh.visible = false;
+      }
+    }
   };
 
   const isVisible = () => visibleState;
 
-  const triggerExcitement = () => {
-    if (!visibleState) return;
-    excitement = 1.0;
+  const setHovered = (nextHovered: boolean) => {
+    hovered = visibleState && nextHovered;
   };
+
+  const pet = (forcedReaction?: StickBugPetReactionKind): StickBugPetReactionKind | null => {
+    if (!visibleState) return null;
+    const chosen = forcedReaction ?? pickRandomStickBugReaction(lastReaction);
+    const meta = getStickBugPetReactionMeta(chosen);
+    activeReaction = chosen;
+    lastReaction = chosen;
+    reactionElapsed = 0;
+    reactionDuration = meta.durationSec;
+    strokePulse = 1.0;
+    petCount += 1;
+    spawnPetMotes(chosen);
+    return chosen;
+  };
+
+  const triggerExcitement = () => {
+    pet('happy-wiggle');
+  };
+
+  const getActiveReaction = (): StickBugPetReactionKind | 'idle' => activeReaction ?? 'idle';
+
+  const getPetCount = () => petCount;
 
   const update = (dt: number, elapsedSec: number) => {
     if (!visibleState) return;
 
     const safeDt = Math.min(dt, 0.05);
-    if (excitement > 0) {
-      excitement = Math.max(0, excitement - safeDt * 0.34);
+    if (strokePulse > 0) {
+      strokePulse = Math.max(0, strokePulse - safeDt * 3.1);
+    }
+    if (activeReaction) {
+      reactionElapsed += safeDt;
+      if (reactionElapsed >= reactionDuration) {
+        activeReaction = null;
+        reactionElapsed = 0;
+        reactionDuration = 0;
+      }
     }
 
-    const pose = evaluateStickBugDancePose(elapsedSec, excitement);
+    const pose = evaluateStickBugPetPose(elapsedSec, {
+      activeReaction,
+      reactionElapsed,
+      reactionDuration,
+      strokePulse,
+      hovered,
+    });
 
     bodyGroup.position.set(pose.bodyOffset.x, pose.bodyOffset.y, pose.bodyOffset.z);
     bodyGroup.rotation.set(pose.bodyPitch - 0.16, pose.bodyYaw, pose.bodyRoll);
     bodyGroup.updateMatrix();
 
-    antennaPivots[0].rotation.x = pose.antennaWave * 0.85;
-    antennaPivots[0].rotation.y = Math.sin(elapsedSec * 3.1) * 0.1;
-    antennaPivots[1].rotation.x = -pose.antennaWave * 0.72;
-    antennaPivots[1].rotation.y = -Math.cos(elapsedSec * 2.7) * 0.1;
+    // Articulated head rotation (smooth curious turn toward viewer, nod, or freeze alignment)
+    headGroup.rotation.set(-0.1 + pose.headPitch, pose.headYaw, pose.headRoll);
+
+    antennaPivots[0].rotation.x = pose.antennaLeftX;
+    antennaPivots[0].rotation.y = pose.antennaLeftY;
+    antennaPivots[1].rotation.x = pose.antennaRightX;
+    antennaPivots[1].rotation.y = pose.antennaRightY;
 
     for (const leg of legMeshes) {
       _hipLocalVec.set(leg.spec.hipLocal.x, leg.spec.hipLocal.y, leg.spec.hipLocal.z);
@@ -602,6 +734,34 @@ export function createStickBugRig(options: {
       orientSegment(leg.tibia, ik.knee, ik.foot, isFront ? 0.0031 : 0.0028);
       leg.knee.position.set(ik.knee.x, ik.knee.y, ik.knee.z);
     }
+
+    // Animate 3D floating pet motes rising smoothly above the stick bug's back
+    for (const mote of petMotes) {
+      if (mote.age > mote.life) continue;
+      mote.age += safeDt;
+      if (mote.age < 0) {
+        mote.mesh.visible = false;
+        continue;
+      }
+      const t = mote.age / mote.life;
+      if (t >= 1) {
+        mote.mesh.visible = false;
+        continue;
+      }
+      mote.mesh.visible = true;
+      const sway = Math.sin(elapsedSec * 5.2 + mote.phase) * 0.008 * t;
+      mote.mesh.position.set(
+        mote.startX + mote.velX * mote.age + sway,
+        mote.startY + mote.velY * mote.age,
+        mote.startZ + mote.velZ * mote.age,
+      );
+      mote.mesh.rotation.y = elapsedSec * 2.4 + mote.phase;
+      mote.mesh.rotation.z = elapsedSec * 1.8;
+      const fade = Math.sin(t * Math.PI);
+      mote.mat.opacity = 0.85 * fade;
+      const s = mote.baseScale * (0.65 + fade * 0.6);
+      mote.mesh.scale.setScalar(s);
+    }
   };
 
   update(0, 0.12);
@@ -615,7 +775,11 @@ export function createStickBugRig(options: {
   return {
     root,
     hitProxy,
+    pet,
     triggerExcitement,
+    setHovered,
+    getActiveReaction,
+    getPetCount,
     setBonsaiSpecies,
     setVisible,
     isVisible,

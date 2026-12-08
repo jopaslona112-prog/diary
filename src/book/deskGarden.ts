@@ -19,12 +19,17 @@ import {
 } from './botanicalGeometry';
 import { createContactShadowTexture } from './proceduralTextures';
 import { createStickBugRig, type StickBugRig } from './stickBugRig';
+import type { StickBugPetReactionKind } from './stickBugMath';
 
 export interface DeskGardenRig {
   root: THREE.Group;
   hitProxies: THREE.Mesh[];
   stickBugHitProxy: THREE.Mesh;
   isStickBugActive: () => boolean;
+  petStickBug: (forcedReaction?: StickBugPetReactionKind) => StickBugPetReactionKind | null;
+  setStickBugHovered: (hovered: boolean) => void;
+  getStickBugPetCount: () => number;
+  getStickBugReaction: () => StickBugPetReactionKind | 'idle';
   triggerStickBugDance: () => void;
   applyState: (state: DeskGardenState, animateSlotIndex?: GardenSlotIndex | null) => void;
   setSelectedSlot: (slotIndex: GardenSlotIndex | null) => void;
@@ -2482,6 +2487,18 @@ export function createDeskGardenRig(options: {
     stickBugRig.triggerExcitement();
   };
 
+  const petStickBug = (forcedReaction?: StickBugPetReactionKind) => {
+    return stickBugRig.pet(forcedReaction);
+  };
+
+  const setStickBugHovered = (hovered: boolean) => {
+    stickBugRig.setHovered(hovered);
+  };
+
+  const getStickBugPetCount = () => stickBugRig.getPetCount();
+
+  const getStickBugReaction = () => stickBugRig.getActiveReaction();
+
   const update = (dt: number, elapsedSec: number) => {
     const safeDt = Math.min(dt, 0.05);
     for (const slot of slots) {
@@ -2539,6 +2556,10 @@ export function createDeskGardenRig(options: {
     hitProxies,
     stickBugHitProxy: stickBugRig.hitProxy,
     isStickBugActive: () => stickBugRig.isVisible(),
+    petStickBug,
+    setStickBugHovered,
+    getStickBugPetCount,
+    getStickBugReaction,
     triggerStickBugDance,
     applyState,
     setSelectedSlot,

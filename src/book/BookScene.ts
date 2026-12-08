@@ -60,10 +60,12 @@ import {
   MOON_CAMERA_PRESET,
   resolveBloodMoonForMood,
 } from './twilightMoonMath';
+import type { StickBugPetReactionKind } from './stickBugMath';
 
 export type {
   OwlInteractionKind,
   OwlWingFlapSource,
+  StickBugPetReactionKind,
   TroyAudioProximityState,
   TwilightOwlState,
   WeatherOverlayMode,
@@ -167,6 +169,7 @@ export interface BookSceneCallbacks {
   onSnowGlobeFocusTab?: (tab: 'tree' | 'snowman') => void;
   onSnowfallAmbientStateChange?: (state: SnowfallAmbientState) => void;
   onGardenPotSelect?: (slotIndex: GardenSlotIndex) => void;
+  onStickBugPet?: (count: number, reaction: StickBugPetReactionKind) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -2076,7 +2079,8 @@ export class BookScene {
 
     const dx = e.clientX - this.pointerDownPos.x;
     const dy = e.clientY - this.pointerDownPos.y;
-    if (Math.hypot(dx, dy) > 6) return;
+    const maxTapMove = e.pointerType === 'touch' ? 14 : 8;
+    if (Math.hypot(dx, dy) > maxTapMove) return;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
     _mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -2225,14 +2229,17 @@ export class BookScene {
       return;
     }
 
-    // Clicking the 3D dancing stick bug perched atop the bonsai boosts its meme dance & plays a jingle
+    // Clicking or tapping the 3D stick bug perched atop the bonsai pets it with a tactile animation & random reaction
     if (
       this.deskGardenRig &&
       this.deskGardenRig.isStickBugActive() &&
       this.raycaster.intersectObject(this.deskGardenRig.stickBugHitProxy, false).length > 0
     ) {
-      this.deskGardenRig.triggerStickBugDance();
-      this.audio.playStickBugJingle();
+      const reaction = this.deskGardenRig.petStickBug();
+      if (reaction) {
+        this.audio.playStickBugPetReaction(reaction);
+        this.callbacks.onStickBugPet?.(this.deskGardenRig.getStickBugPetCount(), reaction);
+      }
       if (this.activeCameraPreset !== 'garden') {
         this.setCameraPreset('garden');
       }
@@ -2464,14 +2471,24 @@ export class BookScene {
         this.troyRig &&
         this.raycaster.intersectObject(this.troyRig.hitProxy, false).length > 0,
     );
-    const overGarden = Boolean(
+    const overStickBug = Boolean(
       !overSnowGlobe &&
         !overPlush &&
         !overFrame &&
         !overTroy &&
         this.deskGardenRig &&
-        ((this.deskGardenRig.isStickBugActive() &&
-          this.raycaster.intersectObject(this.deskGardenRig.stickBugHitProxy, false).length > 0) ||
+        this.deskGardenRig.isStickBugActive() &&
+        this.raycaster.intersectObject(this.deskGardenRig.stickBugHitProxy, false).length > 0,
+    );
+    this.deskGardenRig?.setStickBugHovered(overStickBug);
+
+    const overGarden = Boolean(
+      overStickBug ||
+        (!overSnowGlobe &&
+          !overPlush &&
+          !overFrame &&
+          !overTroy &&
+          this.deskGardenRig &&
           this.raycaster.intersectObjects(this.deskGardenRig.hitProxies, false).length > 0),
     );
     const overSpotify = Boolean(

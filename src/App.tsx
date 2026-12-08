@@ -33,6 +33,7 @@ import {
   type PlantSpeciesId,
   type PotGlazeId,
 } from './book/deskGardenMath';
+import { getStickBugPetReactionMeta } from './book/stickBugMath';
 import { resolveLivingSpreadProfile } from './book/livingPagesMath';
 import { clampAudioVolume, DEFAULT_AUDIO_VOLUME } from './book/paperAudioMath';
 import {
@@ -136,6 +137,10 @@ export default function App() {
   const [selectedGardenSlot, setSelectedGardenSlot] = useState<GardenSlotIndex>(1);
   const [gardenPanelOpen, setGardenPanelOpen] = useState<boolean>(false);
   const [gardenPotClickSeq, setGardenPotClickSeq] = useState<number>(0);
+  const [stickBugPetCount, setStickBugPetCount] = useState<number>(0);
+  const [stickBugReaction, setStickBugReaction] = useState<string>('idle');
+  const [stickBugCaption, setStickBugCaption] = useState<string | null>(null);
+  const stickBugCaptionTimerRef = useRef<number | null>(null);
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -238,6 +243,18 @@ export default function App() {
         setGardenPanelOpen(true);
         setGardenPotClickSeq((n) => n + 1);
       },
+      onStickBugPet: (count, reaction) => {
+        setStickBugPetCount(count);
+        setStickBugReaction(reaction);
+        setStickBugCaption(getStickBugPetReactionMeta(reaction).labelRu);
+        if (stickBugCaptionTimerRef.current !== null) {
+          window.clearTimeout(stickBugCaptionTimerRef.current);
+        }
+        stickBugCaptionTimerRef.current = window.setTimeout(() => {
+          setStickBugCaption(null);
+          stickBugCaptionTimerRef.current = null;
+        }, 2500);
+      },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
       },
@@ -261,6 +278,10 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      if (stickBugCaptionTimerRef.current !== null) {
+        window.clearTimeout(stickBugCaptionTimerRef.current);
+        stickBugCaptionTimerRef.current = null;
+      }
       bookScene.dispose();
       sceneRef.current = null;
     };
@@ -787,6 +808,8 @@ export default function App() {
       data-garden-plants={deskGardenState.slots.map((s) => s.plant).join(',')}
       data-garden-glazes={deskGardenState.slots.map((s) => s.glaze).join(',')}
       data-garden-stickbug={deskGardenState.stickBugEnabled ? 'on' : 'off'}
+      data-stickbug-pets={stickBugPetCount}
+      data-stickbug-reaction={stickBugReaction}
       data-hud-collapsed={String(hudCollapsed)}
     >
       {/* Dedicated isolated WebGL canvas mount */}
@@ -855,6 +878,18 @@ export default function App() {
           )}
         </p>
       </header>
+      )}
+
+      {/* Brief auto-fading poetic reaction caption when petting the stick bug (zero backdrop-filter) */}
+      {stickBugCaption && deskGardenState.stickBugEnabled && !snowGlobeOpen && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="stickbug-reaction-caption"
+          className="pointer-events-none fixed z-20 top-14 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:top-4 sm:right-5 max-w-[90vw] sm:max-w-xs rounded-xl bg-[#1a120d]/92 border border-[#d4ad5a]/35 px-3.5 py-2 text-xs sm:text-[13px] font-medium text-[#f5ebd8] shadow-[0_8px_24px_rgba(0,0,0,0.55)] text-center sm:text-left"
+        >
+          {stickBugCaption}
+        </div>
       )}
 
       {/* Subtle WebGL Context Lost Notice */}

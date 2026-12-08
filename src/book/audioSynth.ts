@@ -768,6 +768,19 @@ export class PaperAudioSynth {
    * Short, cheerful retro synth bounce motif when clicking the dancing stick bug atop the bonsai.
    */
   public playStickBugJingle(): boolean {
+    return this.playStickBugPetReaction('happy-wiggle');
+  }
+
+  /**
+   * Gentle, distinct acoustic/synth feedback matching each stick bug petting reaction:
+   * - 'freeze': soft muted wooden-twig tap / leaf hush
+   * - 'head-turn': curious rising 2-note kalimba pluck
+   * - 'happy-wiggle': upbeat playful 5-note bounce motif
+   * - 'shy-crouch': warm cozy sigh-to-stretch 3-note chime
+   */
+  public playStickBugPetReaction(
+    reaction: 'freeze' | 'head-turn' | 'happy-wiggle' | 'shy-crouch',
+  ): boolean {
     if (!this.enabled) return false;
     const ctx = this.ensureContext();
     if (!ctx) return false;
@@ -775,7 +788,80 @@ export class PaperAudioSynth {
     const trigger = (activeCtx: AudioContext) => {
       if (!this.enabled || activeCtx !== this.ctx) return;
       const now = activeCtx.currentTime + 0.008;
-      // Playful upbeat 5-note bouncy motif
+      const out = this.getOutputNode(activeCtx);
+
+      if (reaction === 'freeze') {
+        // Soft muted wooden twig tick + brief hushed drop
+        const osc = activeCtx.createOscillator();
+        const lp = activeCtx.createBiquadFilter();
+        const gain = activeCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(340, now);
+        osc.frequency.exponentialRampToValueAtTime(175, now + 0.065);
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(920, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.048, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+        osc.connect(lp);
+        lp.connect(gain);
+        gain.connect(out);
+        osc.start(now);
+        osc.stop(now + 0.095);
+        return;
+      }
+
+      if (reaction === 'head-turn') {
+        // Inquisitive rising two-note marimba/kalimba "hm?"
+        const notes = [440, 622.25];
+        notes.forEach((hz, idx) => {
+          const t0 = now + idx * 0.11;
+          const osc = activeCtx.createOscillator();
+          const lp = activeCtx.createBiquadFilter();
+          const gain = activeCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(hz, t0);
+          osc.frequency.exponentialRampToValueAtTime(hz * (idx === 1 ? 1.05 : 1.01), t0 + 0.14);
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(1600, t0);
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.linearRampToValueAtTime(0.052, t0 + 0.014);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.19);
+          osc.connect(lp);
+          lp.connect(gain);
+          gain.connect(out);
+          osc.start(t0);
+          osc.stop(t0 + 0.21);
+        });
+        return;
+      }
+
+      if (reaction === 'shy-crouch') {
+        // Cozy dip-and-stretch warm kalimba arpeggio
+        const notes = [493.88, 392.0, 587.33];
+        const offsets = [0, 0.12, 0.34];
+        notes.forEach((hz, idx) => {
+          const t0 = now + offsets[idx];
+          const osc = activeCtx.createOscillator();
+          const lp = activeCtx.createBiquadFilter();
+          const gain = activeCtx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(hz, t0);
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(1450, t0);
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.linearRampToValueAtTime(0.046, t0 + 0.018);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
+          osc.connect(lp);
+          lp.connect(gain);
+          gain.connect(out);
+          osc.start(t0);
+          osc.stop(t0 + 0.26);
+        });
+        return;
+      }
+
+      // 'happy-wiggle': Playful upbeat 5-note bouncy motif
       const notes = [523.25, 659.25, 783.99, 659.25, 1046.5];
       const step = 0.095;
       notes.forEach((hz, idx) => {
@@ -790,12 +876,12 @@ export class PaperAudioSynth {
         lp.frequency.setValueAtTime(1900, t0);
 
         gain.gain.setValueAtTime(0.0001, t0);
-        gain.gain.linearRampToValueAtTime(0.058, t0 + 0.012);
+        gain.gain.linearRampToValueAtTime(0.056, t0 + 0.012);
         gain.gain.exponentialRampToValueAtTime(0.0001, t0 + step * 0.92);
 
         osc.connect(lp);
         lp.connect(gain);
-        gain.connect(this.getOutputNode(activeCtx));
+        gain.connect(out);
 
         osc.start(t0);
         osc.stop(t0 + step + 0.015);
