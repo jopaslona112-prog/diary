@@ -4,6 +4,7 @@ import { EXTENDED_DESK_METRICS } from './troyDioramaMath';
 
 export type WindowBirdSpeciesId = 'robin' | 'budgie' | 'cockatiel';
 export type WindowBirdCareAction = 'feed' | 'pet' | 'groom';
+export type BirdCageStyleId = 'brass-victorian' | 'porcelain-conservatory' | 'walnut-pavilion';
 
 export interface WindowBirdSpeciesMeta {
   id: WindowBirdSpeciesId;
@@ -13,11 +14,49 @@ export interface WindowBirdSpeciesMeta {
   swatchAccent: string;
 }
 
+export interface BirdCageStyleMeta {
+  id: BirdCageStyleId;
+  nameRu: string;
+  shortRu: string;
+  subtitleRu: string;
+  swatchPrimary: string;
+  swatchAccent: string;
+}
+
 export const DEFAULT_WINDOW_BIRD_SPECIES: WindowBirdSpeciesId = 'robin';
+export const DEFAULT_WINDOW_BIRD_CAGE_STYLE: BirdCageStyleId = 'brass-victorian';
 export const DEFAULT_WINDOW_BIRD_COVERED = true;
 export const WINDOW_BIRD_STORAGE_KEY = 'diary-window-bird-species-v1';
+export const WINDOW_BIRD_CAGE_STYLE_STORAGE_KEY = 'diary-window-bird-cage-style-v1';
 export const WINDOW_BIRD_COVERED_STORAGE_KEY = 'diary-window-bird-covered-v2';
 export const WINDOW_BIRD_CARE_STORAGE_KEY = 'diary-window-bird-care-v1';
+
+export const BIRD_CAGE_STYLE_CATALOG: readonly BirdCageStyleMeta[] = [
+  {
+    id: 'brass-victorian',
+    nameRu: 'Латунная викторианская',
+    shortRu: 'Латунь',
+    subtitleRu: 'Античная латунь и орех',
+    swatchPrimary: '#9d7c46',
+    swatchAccent: '#4b2d1b',
+  },
+  {
+    id: 'porcelain-conservatory',
+    nameRu: 'Фарфоровая оранжерея',
+    shortRu: 'Фарфор',
+    subtitleRu: 'Светлая эмаль и золото',
+    swatchPrimary: '#e4ddd0',
+    swatchAccent: '#cfa858',
+  },
+  {
+    id: 'walnut-pavilion',
+    nameRu: 'Ореховый терем',
+    shortRu: 'Орех',
+    subtitleRu: 'Резной орех и медь',
+    swatchPrimary: '#5a3622',
+    swatchAccent: '#b86d45',
+  },
+] as const;
 
 export const WINDOW_BIRD_CATALOG: readonly WindowBirdSpeciesMeta[] = [
   {
@@ -138,6 +177,39 @@ export function saveWindowBirdSpecies(species: WindowBirdSpeciesId): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(WINDOW_BIRD_STORAGE_KEY, sanitizeWindowBirdSpecies(species));
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
+}
+
+export function sanitizeBirdCageStyle(value: unknown): BirdCageStyleId {
+  if (
+    value === 'brass-victorian' ||
+    value === 'porcelain-conservatory' ||
+    value === 'walnut-pavilion'
+  ) {
+    return value;
+  }
+  return DEFAULT_WINDOW_BIRD_CAGE_STYLE;
+}
+
+export function getBirdCageStyleMeta(style: BirdCageStyleId): BirdCageStyleMeta {
+  return BIRD_CAGE_STYLE_CATALOG.find((item) => item.id === style) ?? BIRD_CAGE_STYLE_CATALOG[0];
+}
+
+export function loadWindowBirdCageStyle(): BirdCageStyleId {
+  if (typeof window === 'undefined') return DEFAULT_WINDOW_BIRD_CAGE_STYLE;
+  try {
+    return sanitizeBirdCageStyle(window.localStorage.getItem(WINDOW_BIRD_CAGE_STYLE_STORAGE_KEY));
+  } catch {
+    return DEFAULT_WINDOW_BIRD_CAGE_STYLE;
+  }
+}
+
+export function saveWindowBirdCageStyle(style: BirdCageStyleId): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WINDOW_BIRD_CAGE_STYLE_STORAGE_KEY, sanitizeBirdCageStyle(style));
   } catch {
     // Ignore storage quota or sandbox restrictions
   }
@@ -309,6 +381,7 @@ export function decayWindowBirdCareState(
 export function getWindowBirdMoodSummary(
   state: WindowBirdCareState,
   covered: boolean,
+  lullabyEnabled = false,
 ): WindowBirdMoodSummary {
   const overallScore = Math.round((state.satiety + state.affection + state.freshness) / 3);
   const seedFillLevel = 0.28 + (Math.max(0, Math.min(100, state.satiety)) / 100) * 0.72;
@@ -316,7 +389,9 @@ export function getWindowBirdMoodSummary(
 
   let labelRu = 'Спокойно отдыхает';
   if (covered) {
-    labelRu = 'Дремлет под покрывалом';
+    labelRu = lullabyEnabled ? 'Спит под колыбельную' : 'Дремлет под покрывалом';
+  } else if (lullabyEnabled) {
+    labelRu = 'Слушает колыбельную';
   } else if (overallScore >= 86) {
     labelRu = 'Счастлива и поёт';
   } else if (state.satiety < 45) {
@@ -748,4 +823,378 @@ export function evaluateWindowBirdPose(
     facingSign: state.facingSign,
     sleeping: false,
   };
+}
+
+// =========================================================================
+// SMOOTH FEATHER-UNFURLING & GENTLE SWAYING ON BIRD WINDOW ACTIVATION
+// =========================================================================
+
+export interface FeatherActivationState {
+  active: boolean;
+  elapsed: number;
+  duration: number;
+  intensity: number;
+  activationCount: number;
+}
+
+export interface FeatherActivationPose {
+  readonly active: boolean;
+  readonly progress: number;
+  /** Soft downy plumage lift & shader fluff boost (0..0.85) */
+  readonly fluffBoost: number;
+  /** Graceful semi-unfurl opening of wings away from torso (0..0.44) */
+  readonly wingUnfurl: number;
+  /** Gentle phase-offset left/right wing swaying wave (radians) */
+  readonly wingSwayLeft: number;
+  readonly wingSwayRight: number;
+  /** Smooth feather-blade cascade wave rippling through coverts, secondaries & primaries */
+  readonly featherTipRipple: number;
+  /** Soft tail fan opening (0..0.48) and gentle side-to-side sway (radians) */
+  readonly tailFan: number;
+  readonly tailSway: number;
+  /** Delicate cockatiel crest plume fan & sway (0..0.42) */
+  readonly crestFan: number;
+  /** Subtle warm torso counter-sway roll (radians) */
+  readonly bodySwayRoll: number;
+}
+
+export const FEATHER_ACTIVATION_DURATION_SEC = 2.65;
+
+export function createFeatherActivationState(): FeatherActivationState {
+  return {
+    active: false,
+    elapsed: 0,
+    duration: FEATHER_ACTIVATION_DURATION_SEC,
+    intensity: 0,
+    activationCount: 0,
+  };
+}
+
+/**
+ * Triggers a silk-smooth feather-unfurling & gentle swaying greeting sequence whenever the
+ * bird is activated at the window (focusing the bird view, uncovering the cage, opening the
+ * bird HUD, or switching species).
+ */
+export function triggerFeatherActivation(
+  state: FeatherActivationState,
+  intensity = 1.0,
+  reducedMotion = false,
+): void {
+  const safeIntensity = Number.isFinite(intensity) ? Math.max(0.25, Math.min(1.2, intensity)) : 1;
+  state.activationCount += 1;
+  if (reducedMotion) {
+    state.active = false;
+    state.elapsed = 0;
+    state.intensity = 0;
+    return;
+  }
+  state.active = true;
+  state.elapsed = 0;
+  state.duration = FEATHER_ACTIVATION_DURATION_SEC;
+  state.intensity = safeIntensity;
+}
+
+export function stepFeatherActivation(
+  state: FeatherActivationState,
+  dt: number,
+  reducedMotion: boolean,
+  covered: boolean,
+): void {
+  if (reducedMotion || covered) {
+    state.active = false;
+    state.elapsed = 0;
+    state.intensity = 0;
+    return;
+  }
+  if (!state.active || !Number.isFinite(dt) || dt <= 0) return;
+  const safeDt = Math.min(dt, 0.12);
+  state.elapsed += safeDt;
+  if (state.elapsed >= state.duration) {
+    state.active = false;
+    state.elapsed = state.duration;
+    state.intensity = 0;
+  }
+}
+
+export function evaluateFeatherActivationPose(
+  state: FeatherActivationState,
+  reducedMotion: boolean,
+  covered: boolean,
+): FeatherActivationPose {
+  if (!state.active || reducedMotion || covered || state.duration <= 0 || state.intensity <= 0) {
+    return {
+      active: false,
+      progress: 0,
+      fluffBoost: 0,
+      wingUnfurl: 0,
+      wingSwayLeft: 0,
+      wingSwayRight: 0,
+      featherTipRipple: 0,
+      tailFan: 0,
+      tailSway: 0,
+      crestFan: 0,
+      bodySwayRoll: 0,
+    };
+  }
+
+  const u = Math.max(0, Math.min(1, state.elapsed / state.duration));
+  // C1-smooth rise (0..0.28), lush buoyant unfurl plateau (0.28..0.64), silk-smooth settle (0.64..1.0)
+  const rise = smoothstep01(u / 0.28);
+  const settle = u > 0.64 ? 1 - smoothstep01((u - 0.64) / 0.36) : 1;
+  const env = rise * settle * state.intensity;
+
+  // Multi-harmonic damped swaying wave for lifelike organic plumage ripple
+  const t = state.elapsed;
+  const primaryWave = Math.sin(t * 4.6) * 0.72 + Math.sin(t * 8.4 + 0.65) * 0.28;
+  const counterWave = Math.sin(t * 4.6 - 0.55) * 0.72 + Math.sin(t * 8.4 + 0.1) * 0.28;
+  const breathLift = 0.5 + 0.5 * Math.sin(u * Math.PI);
+
+  return {
+    active: true,
+    progress: u,
+    fluffBoost: Math.min(0.85, env * (0.58 + 0.18 * breathLift)),
+    wingUnfurl: Math.min(0.46, env * (0.28 + 0.1 * Math.sin(u * Math.PI))),
+    wingSwayLeft: primaryWave * 0.125 * env,
+    wingSwayRight: counterWave * 0.125 * env,
+    featherTipRipple: Math.sin(t * 5.8) * 0.16 * env,
+    tailFan: Math.min(0.5, env * 0.42),
+    tailSway: Math.sin(t * 3.8 + 0.35) * 0.11 * env,
+    crestFan: Math.min(0.45, env * (0.34 + 0.08 * primaryWave)),
+    bodySwayRoll: Math.sin(t * 3.1) * 0.048 * env,
+  };
+}
+
+// =========================================================================
+// INTERACTIVE FLOOR FEEDER SEED-SCATTER PHYSICS (PURE & DETERMINISTIC)
+// =========================================================================
+
+export type FloorSeedVariant = 'millet' | 'sunflower' | 'oat';
+
+export interface FloorScatterSeed {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  spinSpeed: number;
+  scale: number;
+  variant: FloorSeedVariant;
+  settled: boolean;
+  delay: number;
+}
+
+export interface FloorSeedScatterPool {
+  readonly seeds: FloorScatterSeed[];
+  burstCount: number;
+  active: boolean;
+  rngState: number;
+}
+
+function nextScatterRand(pool: FloorSeedScatterPool): number {
+  pool.rngState = (Math.imul(pool.rngState, 1664525) + 1013904223) >>> 0;
+  return pool.rngState / 4294967296;
+}
+
+/**
+ * Creates a deterministic pool of 3D grains (golden millet pearls, striped sunflower seeds,
+ * and warm oat kernels) resting organically around the floor feeder lip on the cage tray.
+ */
+export function createFloorSeedScatterPool(
+  count: number,
+  originX: number,
+  originZ: number,
+  trayFloorY: number,
+  maxTrayRadius: number,
+  seed = 20261209,
+): FloorSeedScatterPool {
+  const safeCount = Math.max(8, Math.min(64, Math.floor(count)));
+  const pool: FloorSeedScatterPool = {
+    seeds: [],
+    burstCount: 0,
+    active: false,
+    rngState: seed >>> 0 || 1,
+  };
+
+  const variants: readonly FloorSeedVariant[] = ['millet', 'millet', 'oat', 'sunflower'];
+  const clampedMaxR = Math.max(0.18, maxTrayRadius - 0.03);
+
+  for (let i = 0; i < safeCount; i++) {
+    const ang = nextScatterRand(pool) * Math.PI * 2;
+    const dist = 0.085 + nextScatterRand(pool) * 0.155;
+    let sx = originX + Math.cos(ang) * dist;
+    let sz = originZ + Math.sin(ang) * dist;
+    const radial = Math.hypot(sx, sz);
+    if (radial > clampedMaxR) {
+      const k = clampedMaxR / radial;
+      sx *= k;
+      sz *= k;
+    }
+    pool.seeds.push({
+      x: sx,
+      y: trayFloorY + 0.0045,
+      z: sz,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rotX: (nextScatterRand(pool) - 0.5) * 0.3,
+      rotY: nextScatterRand(pool) * Math.PI * 2,
+      rotZ: (nextScatterRand(pool) - 0.5) * 0.3,
+      spinSpeed: 0,
+      scale: 0.85 + nextScatterRand(pool) * 0.35,
+      variant: variants[i % variants.length],
+      settled: true,
+      delay: 0,
+    });
+  }
+
+  return pool;
+}
+
+/**
+ * Triggers a lively burst of seeds scattering outward from the floor feeder saucer,
+ * tumbling with gravity and settling into a fresh organic scatter across the tray floor.
+ */
+export function triggerFloorSeedScatter(
+  pool: FloorSeedScatterPool,
+  originX: number,
+  originZ: number,
+  trayFloorY: number,
+  maxTrayRadius: number,
+  reducedMotion = false,
+): void {
+  pool.burstCount += 1;
+  const clampedMaxR = Math.max(0.18, maxTrayRadius - 0.03);
+  const rimHeight = trayFloorY + 0.044;
+
+  if (reducedMotion) {
+    pool.active = false;
+    for (const s of pool.seeds) {
+      const ang = nextScatterRand(pool) * Math.PI * 2;
+      const dist = 0.08 + nextScatterRand(pool) * 0.22;
+      let sx = originX + Math.cos(ang) * dist;
+      let sz = originZ + Math.sin(ang) * dist;
+      const r = Math.hypot(sx, sz);
+      if (r > clampedMaxR) {
+        sx = (sx / r) * clampedMaxR;
+        sz = (sz / r) * clampedMaxR;
+      }
+      s.x = sx;
+      s.y = trayFloorY + 0.0045;
+      s.z = sz;
+      s.vx = 0;
+      s.vy = 0;
+      s.vz = 0;
+      s.rotX = 0;
+      s.rotY = nextScatterRand(pool) * Math.PI * 2;
+      s.rotZ = 0;
+      s.spinSpeed = 0;
+      s.settled = true;
+      s.delay = 0;
+    }
+    return;
+  }
+
+  pool.active = true;
+  for (let i = 0; i < pool.seeds.length; i++) {
+    const s = pool.seeds[i];
+    const ang = (i / pool.seeds.length) * Math.PI * 2 + (nextScatterRand(pool) - 0.5) * 0.55;
+    const startR = 0.015 + nextScatterRand(pool) * 0.068;
+    const speedR = 0.16 + nextScatterRand(pool) * 0.44;
+    s.x = originX + Math.cos(ang) * startR;
+    s.y = rimHeight + nextScatterRand(pool) * 0.025;
+    s.z = originZ + Math.sin(ang) * startR;
+    s.vx = Math.cos(ang) * speedR;
+    s.vy = 0.42 + nextScatterRand(pool) * 0.52;
+    s.vz = Math.sin(ang) * speedR;
+    s.rotX = nextScatterRand(pool) * Math.PI;
+    s.rotY = nextScatterRand(pool) * Math.PI * 2;
+    s.rotZ = nextScatterRand(pool) * Math.PI;
+    s.spinSpeed = 4.5 + nextScatterRand(pool) * 9.5;
+    s.settled = false;
+    s.delay = (i % 7) * 0.024;
+  }
+}
+
+/**
+ * Advances scattering seed parabolic arcs, tray floor bounces, friction, and cylindrical cage wall containment.
+ */
+export function stepFloorSeedScatter(
+  pool: FloorSeedScatterPool,
+  dt: number,
+  trayFloorY: number,
+  maxTrayRadius: number,
+): boolean {
+  if (!pool.active || !Number.isFinite(dt) || dt <= 0) return pool.active;
+  const safeDt = Math.min(dt, 0.05);
+  const gravity = 2.65;
+  const floorRestY = trayFloorY + 0.0045;
+  const maxR = Math.max(0.18, maxTrayRadius - 0.032);
+
+  let anyMoving = false;
+  for (const s of pool.seeds) {
+    if (s.settled) continue;
+    if (s.delay > 0) {
+      s.delay = Math.max(0, s.delay - safeDt);
+      anyMoving = true;
+      continue;
+    }
+
+    s.vy -= gravity * safeDt;
+    s.x += s.vx * safeDt;
+    s.y += s.vy * safeDt;
+    s.z += s.vz * safeDt;
+    s.rotX += s.spinSpeed * safeDt;
+    s.rotZ += s.spinSpeed * 0.65 * safeDt;
+
+    // Contain strictly inside the circular cage tray rim with gentle elastic deflection
+    const r = Math.hypot(s.x, s.z);
+    if (r > maxR && r > 1e-5) {
+      const nx = s.x / r;
+      const nz = s.z / r;
+      s.x = nx * maxR;
+      s.z = nz * maxR;
+      const radialDot = s.vx * nx + s.vz * nz;
+      if (radialDot > 0) {
+        s.vx -= 1.55 * radialDot * nx;
+        s.vz -= 1.55 * radialDot * nz;
+        s.vx *= 0.68;
+        s.vz *= 0.68;
+      }
+    }
+
+    // Bounce off the oiled-walnut / porcelain tray floor and settle smoothly
+    if (s.y <= floorRestY) {
+      s.y = floorRestY;
+      if (Math.abs(s.vy) > 0.085) {
+        s.vy = -s.vy * 0.34;
+        s.vx *= 0.64;
+        s.vz *= 0.64;
+        s.spinSpeed *= 0.55;
+      } else {
+        s.vy = 0;
+        s.vx *= Math.exp(-9.5 * safeDt);
+        s.vz *= Math.exp(-9.5 * safeDt);
+        s.spinSpeed *= Math.exp(-10 * safeDt);
+        s.rotX *= Math.exp(-10 * safeDt);
+        s.rotZ *= Math.exp(-10 * safeDt);
+        if (Math.hypot(s.vx, s.vz) < 0.012) {
+          s.vx = 0;
+          s.vz = 0;
+          s.rotX = 0;
+          s.rotZ = 0;
+          s.spinSpeed = 0;
+          s.settled = true;
+          continue;
+        }
+      }
+    }
+    anyMoving = true;
+  }
+
+  pool.active = anyMoving;
+  return true;
 }

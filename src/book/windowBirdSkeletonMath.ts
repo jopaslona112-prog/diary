@@ -55,6 +55,9 @@ export interface ArticulatedToeSpec {
   readonly baseYaw: number;
   /** Extra outward splay added when standing on a flat horizontal floor */
   readonly flatExtraYaw: number;
+  /** Small radial origin offset on the foot pad so toe bases never clump into one point */
+  readonly padOffsetX: number;
+  readonly padOffsetZ: number;
   /** Proximal phalanx length (bird-local meters) */
   readonly proxLen: number;
   /** Middle/distal phalanx length (bird-local meters) */
@@ -77,6 +80,8 @@ export interface ArticulatedToePose {
 
 /**
  * Returns anatomical multi-phalanx toe definitions for one foot (`side = -1` left, `+1` right).
+ * Medial (inner) toe yaws stay anatomically restrained so left & right feet NEVER touch or cross x = 0,
+ * while radial foot-pad origins ensure same-foot toes separate cleanly without clumping.
  * - Anisodactyl (Robin): 3 forward toes (inner, long middle, outer) + 1 rear hallux.
  * - Zygodactyl (Budgie & Cockatiel): 2 forward toes + 2 opposing rear toes.
  */
@@ -88,80 +93,98 @@ export function getArticulatedToeSpecs(
     return [
       {
         isRear: false,
-        baseYaw: -side * 0.44,
-        flatExtraYaw: -side * 0.12,
-        proxLen: 0.0115,
-        midLen: 0.0105,
-        clawLen: 0.0085,
-        radius: 0.002,
+        baseYaw: -side * 0.31,
+        flatExtraYaw: -side * 0.06,
+        padOffsetX: -side * 0.0028,
+        padOffsetZ: 0.0024,
+        proxLen: 0.0112,
+        midLen: 0.0102,
+        clawLen: 0.0082,
+        radius: 0.0019,
       },
       {
         isRear: false,
-        baseYaw: 0.0,
-        flatExtraYaw: 0.0,
-        proxLen: 0.014,
-        midLen: 0.0125,
-        clawLen: 0.0095,
-        radius: 0.0022,
+        baseYaw: side * 0.05,
+        flatExtraYaw: side * 0.02,
+        padOffsetX: side * 0.0004,
+        padOffsetZ: 0.0032,
+        proxLen: 0.0138,
+        midLen: 0.0122,
+        clawLen: 0.0092,
+        radius: 0.0021,
       },
       {
         isRear: false,
         baseYaw: side * 0.46,
-        flatExtraYaw: side * 0.14,
-        proxLen: 0.0118,
-        midLen: 0.0105,
-        clawLen: 0.0085,
-        radius: 0.002,
+        flatExtraYaw: side * 0.12,
+        padOffsetX: side * 0.003,
+        padOffsetZ: 0.0022,
+        proxLen: 0.0116,
+        midLen: 0.0102,
+        clawLen: 0.0082,
+        radius: 0.0019,
       },
       {
         isRear: true,
-        baseYaw: Math.PI + side * 0.06,
-        flatExtraYaw: side * 0.04,
-        proxLen: 0.012,
-        midLen: 0.01,
-        clawLen: 0.0095,
-        radius: 0.0022,
+        // Note: sin(PI - side * a) = +side * sin(a) — gentle outward anatomical offset so hallux clears middle toe on thin twigs/swings
+        baseYaw: Math.PI - side * 0.28,
+        flatExtraYaw: -side * 0.05,
+        padOffsetX: side * 0.002,
+        padOffsetZ: -0.0028,
+        proxLen: 0.0118,
+        midLen: 0.0098,
+        clawLen: 0.009,
+        radius: 0.0021,
       },
     ];
   }
 
   // Zygodactyl (Parrots: Budgie & Cockatiel): 2 strong forward + 2 strong rear opposing toes
+  // Recall x = r * sin(yaw): for side=+1, sin(PI - 0.36) > 0 (outward), sin(PI + 0.20) < 0 (restrained inward).
   return [
     {
       isRear: false,
-      baseYaw: -side * 0.34,
-      flatExtraYaw: -side * 0.14,
-      proxLen: 0.0125,
-      midLen: 0.011,
-      clawLen: 0.009,
-      radius: 0.0023,
+      baseYaw: -side * 0.21,
+      flatExtraYaw: -side * 0.06,
+      padOffsetX: -side * 0.0022,
+      padOffsetZ: 0.0026,
+      proxLen: 0.012,
+      midLen: 0.0106,
+      clawLen: 0.0086,
+      radius: 0.0021,
     },
     {
       isRear: false,
-      baseYaw: side * 0.32,
-      flatExtraYaw: side * 0.15,
-      proxLen: 0.014,
-      midLen: 0.012,
-      clawLen: 0.0095,
-      radius: 0.0024,
-    },
-    {
-      isRear: true,
-      baseYaw: Math.PI - side * 0.34,
-      flatExtraYaw: -side * 0.12,
-      proxLen: 0.0112,
-      midLen: 0.0098,
-      clawLen: 0.0088,
+      baseYaw: side * 0.36,
+      flatExtraYaw: side * 0.12,
+      padOffsetX: side * 0.0024,
+      padOffsetZ: 0.0026,
+      proxLen: 0.0136,
+      midLen: 0.0116,
+      clawLen: 0.0092,
       radius: 0.0022,
     },
     {
       isRear: true,
-      baseYaw: Math.PI + side * 0.36,
-      flatExtraYaw: side * 0.14,
-      proxLen: 0.0128,
-      midLen: 0.0112,
-      clawLen: 0.0092,
-      radius: 0.0023,
+      baseYaw: Math.PI - side * 0.36,
+      flatExtraYaw: -side * 0.12,
+      padOffsetX: side * 0.0024,
+      padOffsetZ: -0.0026,
+      proxLen: 0.0124,
+      midLen: 0.0108,
+      clawLen: 0.0088,
+      radius: 0.0021,
+    },
+    {
+      isRear: true,
+      baseYaw: Math.PI + side * 0.2,
+      flatExtraYaw: side * 0.05,
+      padOffsetX: -side * 0.0022,
+      padOffsetZ: -0.0026,
+      proxLen: 0.011,
+      midLen: 0.0096,
+      clawLen: 0.0084,
+      radius: 0.002,
     },
   ];
 }
@@ -252,18 +275,18 @@ export function solveArticulatedToePose(
   // safely floored so phalanges wrap crisply without self-intersecting on thin brass cup rims.
   const tendonTighten = 1 + Math.max(0, gripDelta) * 0.28;
   const cosPerp = Math.max(0.58, Math.abs(Math.cos(spec.baseYaw)));
-  const rContact = Math.max(0.0074, (barR + spec.radius * 0.82) / tendonTighten) / cosPerp;
+  const rContact = Math.max(0.0086, (barR + spec.radius * 0.82) / tendonTighten) / cosPerp;
 
-  const analyticProx = Math.min(0.95, Math.max(0.42, spec.proxLen / (2 * rContact)));
-  const analyticMid = Math.min(1.36, Math.max(0.62, (spec.proxLen + spec.midLen) / (2 * rContact)));
-  // Keratin claw geometry intrinsically curves downward by ~0.34 rad; add remainder to hug bar underside
+  const analyticProx = Math.min(0.82, Math.max(0.42, spec.proxLen / (2 * rContact)));
+  const analyticMid = Math.min(1.04, Math.max(0.62, (spec.proxLen + spec.midLen) / (2 * rContact)));
+  // Keratin claw geometry intrinsically curves downward by ~0.34 rad; add remainder to hug bar underside cleanly
   const analyticClaw = Math.min(
-    0.82,
-    Math.max(0.24, (spec.midLen + spec.clawLen * 0.45) / (2 * rContact) - 0.14 + Math.max(0, gripDelta) * 0.14),
+    0.56,
+    Math.max(0.24, (spec.midLen + spec.clawLen * 0.45) / (2 * rContact) - 0.14 + Math.max(0, gripDelta) * 0.1),
   );
 
   // Subtle rear hallux tendon wrap compensation (hallux wraps firmly against front toes)
-  const rearBoost = spec.isRear ? 1.04 : 1.0;
+  const rearBoost = spec.isRear ? 1.03 : 1.0;
   const perchProx = analyticProx * rearBoost;
   const perchMid = analyticMid * rearBoost;
   const perchClaw = analyticClaw * rearBoost;
@@ -321,16 +344,18 @@ export function solvePerchLegIK(
   const surfacePitch = Math.max(-0.35, Math.min(0.35, options?.surfacePitch ?? 0)) * (1 - safeAir);
   const sleepLock = Math.max(0, Math.min(1, options?.sleepLock ?? 0)) * (1 - safeAir);
 
-  // Wider stable stance on flat floor & bowl rims vs snug perch/swing grip
+  // Wider stable stance on flat floor & bowl rims vs snug perch/swing grip,
+  // with strict bilateral medial clearance so left & right legs/toes NEVER touch or intersect!
   const stanceExtra =
     surfaceMode === 'floor' || surfaceMode === 'flat'
-      ? 0.16
+      ? 0.18
       : surfaceMode === 'bowl-rim'
-        ? 0.1
+        ? 0.11
         : surfaceMode === 'swing'
-          ? 0.05
-          : 0;
-  const footSpacing = spacingX * (1 + Math.max(flatBlend * 0.16, stanceExtra) * (1 - safeAir));
+          ? 0.06
+          : 0.02;
+  const baseSpacing = Math.max(0.0235, spacingX);
+  const footSpacing = baseSpacing * (1 + Math.max(flatBlend * 0.18, stanceExtra) * (1 - safeAir));
   const footX = side * footSpacing;
 
   // Exact bird-local foot-pad vertical seat so pad sole (half-height ~0.00299) kisses y = 0.0 flush
@@ -348,7 +373,12 @@ export function solvePerchLegIK(
   const pitchHipShiftZ = -Math.sin(torsoPitch) * 0.009 * (1 - safeAir * 0.5) - Math.sin(surfacePitch) * 0.005;
   const pitchHipDropY = -(1 - Math.cos(torsoPitch)) * 0.004 - sleepLock * 0.005;
 
-  const hipX = side * spacingX + Math.max(-0.018, Math.min(0.018, pelvisOffsetX));
+  // Preserve strict medial hip separation even during strong lateral sway/leaning so thighs NEVER collide!
+  const clampedPelvisX = Math.max(-0.011, Math.min(0.011, pelvisOffsetX));
+  const rawHipX = side * baseSpacing + clampedPelvisX;
+  const minMedialHipX = Math.max(0.0165, baseSpacing * 0.68);
+  const hipX = side > 0 ? Math.max(minMedialHipX, rawHipX) : Math.min(-minMedialHipX, rawHipX);
+
   const rawHipY = restHipY + pelvisOffsetY + pitchHipDropY;
   // Strictly keep hip above foot + safe minimum clearance to prevent IK collapse/inversion
   const minHipY = Math.max(0.024, footY + 0.019);
@@ -393,7 +423,10 @@ export function solvePerchLegIK(
   if (ankleZ > Math.min(hipZ, footZ) + 0.002) {
     ankleZ = Math.min(hipZ, footZ) - 0.006;
   }
-  const ankleX = (hipX * 0.56 + footX * 0.44) * 0.98;
+  const rawAnkleX = (hipX * 0.54 + footX * 0.46) * 0.99;
+  const minMedialAnkleX = Math.max(0.0165, baseSpacing * 0.72);
+  const ankleX =
+    side > 0 ? Math.max(minMedialAnkleX, rawAnkleX) : Math.min(-minMedialAnkleX, rawAnkleX);
 
   // Compute segment pitch angles relative to straight-down (-Y) rest axis
   const upperDy = Math.max(0.006, hipY - ankleY);
@@ -413,6 +446,245 @@ export function solvePerchLegIK(
     anklePos: [ankleX, ankleY, ankleZ],
     hipPos: [hipX, hipY, hipZ],
     footPos: [footX, footY, footZ],
+  };
+}
+
+export interface BilateralFootClearanceReport {
+  /** Minimum surface-to-surface 3D clearance between any left-foot toe joint/tip and right-foot toe joint/tip */
+  readonly minBilateralToeClearance: number;
+  /** Minimum surface-to-surface 3D clearance between left & right ankle/hip/foot centers */
+  readonly minBilateralJointClearance: number;
+  /** Minimum surface-to-surface 3D clearance between adjacent toes on the same foot (distal/tip joints) */
+  readonly minSameFootToeClearance: number;
+  readonly hasInterpenetration: boolean;
+}
+
+/**
+ * Pure deterministic clearance verifier proving left & right legs, ankles, feet, and toes
+ * NEVER touch or interpenetrate across perched, flat-floor, walking, leaning, and airborne states.
+ */
+export function evaluateBilateralFootClearance(
+  footType: AvianFootType,
+  spacingX: number,
+  restHipY: number,
+  pelvisOffsetX: number,
+  pelvisOffsetY: number,
+  pelvisOffsetZ: number,
+  airborneBlend: number,
+  options?: PerchLegIKOptions & { surfaceRadiusLocal?: number; surfaceGripTightness?: number },
+): BilateralFootClearanceReport {
+  const leftIK = solvePerchLegIK(-1, spacingX, restHipY, pelvisOffsetX, pelvisOffsetY, pelvisOffsetZ, airborneBlend, options);
+  const rightIK = solvePerchLegIK(1, spacingX, restHipY, pelvisOffsetX, pelvisOffsetY, pelvisOffsetZ, airborneBlend, options);
+
+  const dist3 = (a: readonly [number, number, number], b: readonly [number, number, number]) =>
+    Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+  // Joint clearance subtracting shaft/joint radii (ankle 0.0049, foot pad 0.0048, thigh 0.014)
+  const minBilateralJointClearance = Math.min(
+    dist3(leftIK.footPos, rightIK.footPos) - 0.0096,
+    dist3(leftIK.anklePos, rightIK.anklePos) - 0.0098,
+    dist3(leftIK.hipPos, rightIK.hipPos) - 0.022,
+  );
+
+  const sampleFootPoints = (side: -1 | 1, ik: PerchLegIKResult) => {
+    const specs = getArticulatedToeSpecs(side, footType);
+    const flatBlend = options?.flatBlend ?? 0;
+    const stepLift = options?.stepLiftY ?? 0;
+    const grip = options?.surfaceGripTightness ?? 1;
+    const surfR = options?.surfaceRadiusLocal;
+
+    return specs.map((spec) => {
+      const pose = solveArticulatedToePose(spec, flatBlend, airborneBlend, stepLift, grip, surfR);
+      const sinYaw = Math.sin(pose.yaw);
+      const cosYaw = Math.cos(pose.yaw);
+      const ox = ik.footPos[0] + spec.padOffsetX;
+      const oy = ik.footPos[1];
+      const oz = ik.footPos[2] + spec.padOffsetZ;
+
+      const t1 = pose.proxPitch;
+      const r1 = spec.proxLen * Math.cos(t1);
+      const p1: [number, number, number] = [ox + r1 * sinYaw, oy - spec.proxLen * Math.sin(t1), oz + r1 * cosYaw];
+
+      const t2 = t1 + pose.midPitch;
+      const r2 = r1 + spec.midLen * Math.cos(t2);
+      const p2: [number, number, number] = [ox + r2 * sinYaw, p1[1] - spec.midLen * Math.sin(t2), oz + r2 * cosYaw];
+
+      const t3 = t2 + pose.clawPitch;
+      const clawLocalY = -0.34 * spec.clawLen;
+      const clawLocalZ = 0.96 * spec.clawLen;
+      const rTip = r2 + clawLocalZ * Math.cos(t3) + clawLocalY * Math.sin(t3);
+      const pTip: [number, number, number] = [
+        ox + rTip * sinYaw,
+        p2[1] + clawLocalY * Math.cos(t3) - clawLocalZ * Math.sin(t3),
+        oz + rTip * cosYaw,
+      ];
+      return { radius: spec.radius, pts: [p1, p2, pTip] };
+    });
+  };
+
+  const leftToes = sampleFootPoints(-1, leftIK);
+  const rightToes = sampleFootPoints(1, rightIK);
+
+  let minBilateralToeClearance = Infinity;
+  for (const lt of leftToes) {
+    for (const rt of rightToes) {
+      const radSum = lt.radius + rt.radius;
+      for (const lp of lt.pts) {
+        for (const rp of rt.pts) {
+          const c = dist3(lp, rp) - radSum;
+          if (c < minBilateralToeClearance) minBilateralToeClearance = c;
+        }
+      }
+    }
+  }
+
+  let minSameFootToeClearance = Infinity;
+  for (const footToes of [leftToes, rightToes]) {
+    for (let i = 0; i < footToes.length; i++) {
+      for (let j = i + 1; j < footToes.length; j++) {
+        const radSum = footToes[i].radius + footToes[j].radius;
+        // Check distal middle joint and claw tips for same-foot separation
+        for (let k = 1; k < 3; k++) {
+          const c = dist3(footToes[i].pts[k], footToes[j].pts[k]) - radSum;
+          if (c < minSameFootToeClearance) minSameFootToeClearance = c;
+        }
+      }
+    }
+  }
+
+  return {
+    minBilateralToeClearance,
+    minBilateralJointClearance,
+    minSameFootToeClearance,
+    hasInterpenetration:
+      minBilateralToeClearance <= 0 ||
+      minBilateralJointClearance <= 0 ||
+      minSameFootToeClearance <= 0,
+  };
+}
+
+// ============================================================================
+// NON-INTERPENETRATING WING FEATHER SHINGLE LAYER LAYOUT & FLANK CLEARANCE
+// ============================================================================
+
+export interface WingFeatherBladePlacement {
+  readonly index: number;
+  readonly posX: number;
+  readonly posY: number;
+  readonly posZ: number;
+  readonly foldYaw: number;
+  readonly flyYaw: number;
+  readonly pitchX: number;
+  readonly rollZ: number;
+  readonly scaleX: number;
+  readonly scaleZ: number;
+}
+
+export interface WingFeatherLayerLayout {
+  readonly coverts: readonly WingFeatherBladePlacement[];
+  readonly secondaries: readonly WingFeatherBladePlacement[];
+  readonly primaries: readonly WingFeatherBladePlacement[];
+  readonly alula: {
+    readonly posX: number;
+    readonly posY: number;
+    readonly posZ: number;
+    readonly foldYaw: number;
+    readonly pitchX: number;
+  };
+  /** Minimum normal/Y gap between adjacent feather tiers so zero blades z-fight or slice through each other */
+  readonly minTierVerticalGap: number;
+  /** Minimum intra-tier normal/Y step between overlapping shingle blades */
+  readonly minBladeStepGap: number;
+}
+
+/**
+ * Computes strictly staggered roof-shingle 3D feather placements across covert (top),
+ * secondary (middle), primary (lower), and alula (leading wrist) feather tracts so
+ * wing feather textures NEVER clip into one another or z-fight when folded, unfurling, or flapping!
+ */
+export function computeWingFeatherLayerLayout(
+  side: -1 | 1,
+  span1: number,
+  span2: number,
+  chord: number,
+): WingFeatherLayerLayout {
+  // Strictly separated Y-elevation strata in wing-local space (+Y = dorsal/outer surface when folded):
+  //   Alula:       y = +0.0086
+  //   Coverts:     y = +0.0068 .. +0.0040 (5 blades, step -0.00070)
+  //   Secondaries: y = +0.0014 .. -0.0021 (6 blades, step -0.00070) -> gap >= 0.0026 below coverts!
+  //   Primaries:   y = -0.0048 .. -0.0090 (7 blades, step -0.00070) -> gap >= 0.0027 below secondaries!
+  const stepY = 0.0007;
+
+  const coverts: WingFeatherBladePlacement[] = [];
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
+    coverts.push({
+      index: i,
+      posX: side * (0.004 + t * span1 * 0.84),
+      posY: 0.0068 - i * stepY,
+      posZ: -chord * 0.02 - t * 0.004,
+      foldYaw: -side * (1.42 + t * 0.05),
+      flyYaw: -side * (0.08 + t * 0.2),
+      pitchX: 0.032 + t * 0.012,
+      rollZ: side * (0.025 + t * 0.018),
+      scaleX: 0.96 - t * 0.06,
+      scaleZ: 0.92 + t * 0.08,
+    });
+  }
+
+  const secondaries: WingFeatherBladePlacement[] = [];
+  for (let i = 0; i < 6; i++) {
+    const t = i / 5;
+    secondaries.push({
+      index: i,
+      posX: side * (0.002 + t * span2 * 0.88),
+      posY: 0.0014 - i * stepY,
+      posZ: -chord * 0.055 - t * 0.005,
+      foldYaw: -side * (1.45 + t * 0.05),
+      flyYaw: -side * (0.07 + t * 0.32),
+      pitchX: 0.024 + t * 0.012,
+      rollZ: side * (0.022 + t * 0.016),
+      scaleX: 0.95 - t * 0.05,
+      scaleZ: 0.88 + t * 0.14,
+    });
+  }
+
+  const primaries: WingFeatherBladePlacement[] = [];
+  for (let i = 0; i < 7; i++) {
+    const t = i / 6;
+    const lenMul = 0.78 + Math.sin(t * Math.PI * 0.84 + 0.24) * 0.25;
+    primaries.push({
+      index: i,
+      posX: side * (0.0015 + t * 0.0095),
+      posY: -0.0048 - i * stepY,
+      posZ: -chord * 0.03 + t * 0.0055,
+      foldYaw: -side * (1.48 + t * 0.045),
+      flyYaw: -side * (0.44 + t * 1.04),
+      pitchX: 0.018 + t * 0.012,
+      rollZ: side * (0.018 + t * 0.015),
+      scaleX: 0.96 - t * 0.14,
+      scaleZ: lenMul,
+    });
+  }
+
+  const lowestCovertY = coverts[coverts.length - 1].posY;
+  const highestSecondaryY = secondaries[0].posY;
+  const lowestSecondaryY = secondaries[secondaries.length - 1].posY;
+  const highestPrimaryY = primaries[0].posY;
+
+  return {
+    coverts,
+    secondaries,
+    primaries,
+    alula: {
+      posX: side * 0.002,
+      posY: 0.0086,
+      posZ: chord * 0.125,
+      foldYaw: -side * 1.44,
+      pitchX: 0.035,
+    },
+    minTierVerticalGap: Math.min(lowestCovertY - highestSecondaryY, lowestSecondaryY - highestPrimaryY),
+    minBladeStepGap: stepY,
   };
 }
 

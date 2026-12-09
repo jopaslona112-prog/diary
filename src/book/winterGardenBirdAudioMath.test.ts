@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildBirdSongPhrase,
+  buildEveningLullabyStep,
+  buildJoyfulBirdTrillPhrase,
+  buildNocturnalGardenAccent,
   computeNextBirdPhraseDelay,
   evaluateWinterGardenBirdTarget,
   generateConservatoryAirSamples,
+  generateNightWinterGardenSamples,
   stepWinterGardenBirdGain,
 } from './winterGardenBirdAudioMath';
 
@@ -186,3 +190,135 @@ test('conservatory air buffer is finite, soft, and seamless across loop wrap', (
   }
   assert.ok(maxAbs > 0.01 && maxAbs <= 0.85);
 });
+
+test('evening lullaby mode smoothly fades out birdsong and enables lullaby + nocturnal winter garden audio', () => {
+  const lullabyTarget = evaluateWinterGardenBirdTarget({
+    snowGlobeOpen: false,
+    audioEnabled: true,
+    birdSongEnabled: true,
+    lullabyEnabled: true,
+    cageCovered: false,
+    masterVolume: 0.72,
+    pageAlive: false,
+    cameraPreset: 'bird',
+    cameraPos: { x: 1.62, y: 2.02, z: 1.44 },
+    cameraRight: { x: 0, y: 0, z: 1 },
+  });
+
+  assert.equal(lullabyTarget.active, false, 'daytime birdsong must fade out during lullaby');
+  assert.equal(lullabyTarget.lullabyActive, true);
+  assert.equal(lullabyTarget.state, 'lullaby');
+  assert.equal(lullabyTarget.targetGain, 0);
+  assert.ok(lullabyTarget.lullabyTargetGain > 0.1, `expected audible lullaby gain, got ${lullabyTarget.lullabyTargetGain}`);
+  assert.ok(lullabyTarget.nightGardenTargetGain > 0.02, `expected audible night garden bed, got ${lullabyTarget.nightGardenTargetGain}`);
+  assert.ok(lullabyTarget.birdFadeOutTimeSec >= 1.8, `expected gentle birdsong fade-out >= 1.8s, got ${lullabyTarget.birdFadeOutTimeSec}`);
+
+  // Birdsong fades out gradually over ~2 seconds rather than abruptly cutting off
+  let birdGain = 0.5;
+  birdGain = stepWinterGardenBirdGain(birdGain, 0, 0.4, 0.7, lullabyTarget.birdFadeOutTimeSec);
+  assert.ok(birdGain > 0.25 && birdGain < 0.49, `expected gentle partial fade after 0.4s, got ${birdGain}`);
+  for (let i = 0; i < 60; i++) {
+    birdGain = stepWinterGardenBirdGain(birdGain, 0, 0.1, 0.7, lullabyTarget.birdFadeOutTimeSec);
+  }
+  assert.equal(birdGain, 0);
+
+  // Lullaby stays active even if the cage is covered for sleep, but silences inside snow globe or mute
+  const coveredLullaby = evaluateWinterGardenBirdTarget({
+    snowGlobeOpen: false,
+    audioEnabled: true,
+    birdSongEnabled: true,
+    lullabyEnabled: true,
+    cageCovered: true,
+    masterVolume: 0.72,
+    pageAlive: false,
+    cameraPreset: 'studio',
+    cameraPos: STUDIO_CAM,
+    cameraRight: RIGHT_VEC,
+  });
+  assert.equal(coveredLullaby.lullabyActive, true);
+  assert.equal(coveredLullaby.state, 'lullaby');
+
+  const mutedLullaby = evaluateWinterGardenBirdTarget({
+    snowGlobeOpen: false,
+    audioEnabled: false,
+    birdSongEnabled: true,
+    lullabyEnabled: true,
+    masterVolume: 0.72,
+    pageAlive: false,
+    cameraPreset: 'studio',
+    cameraPos: STUDIO_CAM,
+    cameraRight: RIGHT_VEC,
+  });
+  assert.equal(mutedLullaby.lullabyActive, false);
+  assert.equal(mutedLullaby.state, 'silent');
+});
+
+test('evening lullaby sequencer, nocturnal garden accents, and seamless night soundscape produce valid audio data', () => {
+  let padCount = 0;
+  let melodyCount = 0;
+  for (let step = 0; step < 24; step++) {
+    const s = buildEveningLullabyStep(step);
+    assert.ok(s.stepDurationSec > 0.3 && s.stepDurationSec < 1.2);
+    assert.ok(s.harpHz > 100 && s.harpHz < 1200);
+    if (s.melodyHz !== null) {
+      assert.ok(s.melodyHz > 200 && s.melodyHz < 2000);
+      melodyCount += 1;
+    }
+    if (s.padChordHz !== null) {
+      assert.ok(s.padChordHz.length >= 3);
+      padCount += 1;
+    }
+  }
+  assert.ok(melodyCount >= 12);
+  assert.ok(padCount >= 4);
+
+  const chime = buildNocturnalGardenAccent(0);
+  const owl = buildNocturnalGardenAccent(1);
+  assert.equal(chime.kind, 'frost-chime');
+  assert.equal(owl.kind, 'distant-owl');
+  assert.ok(chime.notesHz.length >= 2 && chime.notesHz[0] > 1000);
+  assert.ok(owl.notesHz.length >= 2 && owl.notesHz[0] > 200 && owl.notesHz[0] < 600);
+
+  const nightSamples = generateNightWinterGardenSamples(24000, 1.2, 0x99887766);
+  assert.equal(nightSamples.length, 28800);
+  let maxAbs = 0;
+  for (let i = 0; i < nightSamples.length; i++) {
+    assert.ok(Number.isFinite(nightSamples[i]));
+    const a = Math.abs(nightSamples[i]);
+    if (a > maxAbs) maxAbs = a;
+  }
+  assert.ok(maxAbs > 0.01 && maxAbs <= 0.85);
+});
+
+test('joyful bird trills produce bright, species-matched ascending cascades for feeder and water dish', () => {
+  const speciesList = ['robin', 'budgie', 'cockatiel'] as const;
+  const kinds = ['feeder', 'water'] as const;
+
+  for (const species of speciesList) {
+    for (const kind of kinds) {
+      const trill = buildJoyfulBirdTrillPhrase(species, kind, 0);
+      assert.ok(trill.syllables.length >= 6, `${species}/${kind} trill should have >= 6 rapid syllables`);
+      assert.ok(trill.totalDurationSec >= 0.45 && trill.totalDurationSec <= 1.8);
+
+      let prevOffset = -1;
+      for (const s of trill.syllables) {
+        assert.ok(s.offsetSec > prevOffset, 'trill syllables must progress monotonically');
+        prevOffset = s.offsetSec;
+        assert.ok(s.startHz >= 1400 && s.peakHz >= s.startHz, 'trill notes must sweep brightly upward');
+        assert.ok(s.vibratoHz >= 18 && s.vibratoDepthHz >= 45, 'trill syllables must carry rich syrinx warble');
+        assert.ok(s.gain > 0.08 && s.gain <= 0.25);
+      }
+
+      // Final note should celebrate higher than the opening note
+      const first = trill.syllables[0];
+      const last = trill.syllables[trill.syllables.length - 1];
+      assert.ok(last.peakHz > first.peakHz, `${species}/${kind} joyful trill should ascend`);
+    }
+
+    const feederTrill = buildJoyfulBirdTrillPhrase(species, 'feeder', 1);
+    const waterTrill = buildJoyfulBirdTrillPhrase(species, 'water', 1);
+    assert.notEqual(feederTrill.reverbSend, waterTrill.reverbSend);
+  }
+});
+
+

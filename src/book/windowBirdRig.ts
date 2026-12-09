@@ -1,10 +1,20 @@
 import * as THREE from 'three';
 import {
+  createFeatherActivationState,
+  createFloorSeedScatterPool,
   createWindowBirdIdleState,
+  DEFAULT_WINDOW_BIRD_CAGE_STYLE,
+  evaluateFeatherActivationPose,
   evaluateWindowBirdPose,
+  sanitizeBirdCageStyle,
+  stepFeatherActivation,
+  stepFloorSeedScatter,
   stepWindowBirdIdleState,
+  triggerFeatherActivation,
+  triggerFloorSeedScatter,
   triggerWindowBirdCareReaction,
   WINDOW_BIRD_PLACEMENT,
+  type BirdCageStyleId,
   type WindowBirdCareAction,
   type WindowBirdIdleState,
   type WindowBirdSpeciesId,
@@ -47,7 +57,15 @@ import {
   type FootSurfaceMode,
 } from './windowBirdSkeletonMath';
 
-export type CageInteractiveZone = 'swing' | 'floor' | 'perch' | 'seed-bowl' | 'water-bowl' | 'door';
+export type CageInteractiveZone =
+  | 'swing'
+  | 'floor'
+  | 'floor-feeder'
+  | 'floor-water'
+  | 'perch'
+  | 'door'
+  | 'bell'
+  | 'treat';
 
 // Module-scope scratch math objects (zero per-frame GC allocation)
 const _upAxis = new THREE.Vector3(0, 1, 0);
@@ -143,7 +161,9 @@ function applyArticulatedLegIK(
 /**
  * Smoothly drives the 3-bone sculpted 3D avian wing (`shoulder` -> `forearm` -> `hand` + `alula`)
  * from sleek folded flank resting pose (`unfold = 0`) to wide dynamic figure-8 flapping flight (`unfold = 1`),
- * layering forward/back aerodynamic sweep, pronation/supination twist, perched stretches, and swing stabilization.
+ * layering forward/back aerodynamic sweep, pronation/supination twist, perched stretches,
+ * silk-smooth activation feather unfurling + swaying ripple, and swing stabilization — while preserving
+ * vertical shingle tier clearance so wing feathers never clip into the torso or one another.
  */
 function applySculptedWingPose(
   wing: AvianWingRig,
@@ -156,15 +176,21 @@ function applySculptedWingPose(
   idleSpread: number,
   idleExtend: number,
   alulaFlare: number,
+  activationUnfurl = 0,
+  wingSway = 0,
+  featherTipRipple = 0,
 ): void {
   const s = wing.side;
   const u = Math.max(0, Math.min(1, unfold));
-  const foldLift = (1 - u) * Math.min(0.68, idleSpread * 0.88);
-  const stretchBlend = (1 - u) * Math.max(0, Math.min(1, idleExtend));
+  const actU = (1 - u) * Math.max(0, Math.min(0.5, activationUnfurl));
+  const sway = (1 - u) * wingSway;
+  const foldLift = (1 - u) * Math.min(0.42, idleSpread * 0.62 + actU * 0.48);
+  const stretchBlend = (1 - u) * Math.max(0, Math.min(0.75, idleExtend + actU * 0.58));
 
-  const foldedRx = wing.foldPitchX - foldLift * 0.28 - stretchBlend * 0.22;
-  const foldedRy = -s * (wing.foldTuckY - foldLift * 0.14);
-  const foldedRz = -s * (wing.foldDropZ - foldLift * 0.74 - stretchBlend * 0.26);
+  const foldedRx = wing.foldPitchX - foldLift * 0.18 - stretchBlend * 0.12 + sway * 0.24;
+  const foldedRy = -s * (wing.foldTuckY - foldLift * 0.12 - actU * 0.16);
+  // Lift cohesively away from flank during activation unfurl & sway without splaying or clipping torso
+  const foldedRz = -s * Math.max(0.62, wing.foldDropZ - foldLift * 0.42 - stretchBlend * 0.16 - sway * 0.52);
 
   // Authentic figure-8 flight wingbeat: pronation twist (Rx), forward/back sweep (Ry), power elevation (Rz)
   const flyRx = 0.08 + wingPronation * 0.85 + flapAngle * 0.1;
@@ -177,45 +203,65 @@ function applySculptedWingPose(
     foldedRz + (flyRz - foldedRz) * u,
   );
 
-  // Forearm elbow articulation: hugs snugly when perched, tucks & supinates cleanly on flight upstroke
-  const foldElbowZ = -s * (0.16 * (1 - stretchBlend));
+  // Forearm elbow articulation: hugs snugly when perched, gracefully ripples & sways on activation unfurl
+  const foldElbowZ = -s * (0.09 * (1 - stretchBlend)) + s * sway * 0.28;
+  const foldElbowY = s * (actU * 0.12);
   const flyElbowZ = -s * (elbowFold * 0.62);
   const flyElbowY = s * (elbowFold * 0.26);
   const flyElbowX = wingPronation * 0.42;
   wing.forearm.rotation.set(
-    flyElbowX * u,
-    flyElbowY * u,
+    flyElbowX * u + sway * 0.14,
+    foldElbowY + (flyElbowY - foldElbowY) * u,
     foldElbowZ + (flyElbowZ - foldElbowZ) * u,
   );
 
-  // Wrist / hand bone: tucks pointed wingtip cleanly toward rump when perched, slots primaries in flight
-  const foldHandZ = -s * (0.18 * (1 - stretchBlend));
+  // Wrist / hand bone: tucks pointed wingtip cleanly toward rump when perched, ripples gently during activation
+  const foldHandZ = -s * (0.1 * (1 - stretchBlend)) + s * sway * 0.22;
+  const foldHandY = s * (actU * 0.14);
   const flyHandZ = -s * (elbowFold * 0.42);
   const flyHandY = s * ((1 - primaryFan) * 0.24);
   wing.hand.rotation.set(
-    wingPronation * 0.24 * u,
-    flyHandY * u,
+    wingPronation * 0.24 * u + featherTipRipple * 0.12,
+    foldHandY + (flyHandY - foldHandY) * u,
     foldHandZ + (flyHandZ - foldHandZ) * u,
   );
 
-  // Leading-edge alula (thumb feather) flares sleekly forward along wrist leading edge without crossing primaries
-  const flare = Math.max(0, Math.min(1, alulaFlare));
-  wing.alulaMesh.rotation.y = -s * (1.54 - flare * 0.22);
-  wing.alulaMesh.rotation.x = 0.03 + flare * 0.16;
+  // Leading-edge alula (thumb feather) flares subtly along wrist leading edge without crossing primaries
+  const flare = Math.max(0, Math.min(1, alulaFlare + actU * 0.38));
+  wing.alulaMesh.rotation.y = wing.alulaFoldYaw + s * flare * 0.1;
+  wing.alulaMesh.rotation.x = 0.03 + flare * 0.09 + featherTipRipple * 0.14;
 
-  const bladeSpread = Math.max(0, Math.min(1, u + stretchBlend * 0.38));
+  // Keep perched coverts, secondaries & primaries tightly shingled along the wing contour (no comb-like gaps!)
+  // while still letting the wing lift, sway, and ripple smoothly on activation and fan wide in flight (`u -> 1`).
+  const bladeSpread = Math.max(0, Math.min(1, u + stretchBlend * 0.05 + actU * 0.06));
+  const rippleScale = (1 - u) * featherTipRipple;
   for (let i = 0; i < wing.covertBlades.length; i++) {
     const f0 = wing.covertFoldYaws[i];
-    wing.covertBlades[i].rotation.y = f0 + (wing.covertFlyYaws[i] - f0) * bladeSpread;
+    const phaseShift = Math.cos(i * 0.65);
+    wing.covertBlades[i].rotation.y =
+      f0 + (wing.covertFlyYaws[i] - f0) * bladeSpread + s * rippleScale * 0.06 * phaseShift;
+    wing.covertBlades[i].rotation.x =
+      wing.covertBasePitches[i] + rippleScale * 0.28 * (0.65 + 0.35 * phaseShift);
   }
   for (let i = 0; i < wing.secondaryBlades.length; i++) {
     const f0 = wing.secondaryFoldYaws[i];
-    wing.secondaryBlades[i].rotation.y = f0 + (wing.secondaryFlyYaws[i] - f0) * bladeSpread;
+    const phaseShift = Math.cos(i * 0.58 + 0.45);
+    wing.secondaryBlades[i].rotation.y =
+      f0 + (wing.secondaryFlyYaws[i] - f0) * bladeSpread + s * rippleScale * 0.07 * phaseShift;
+    wing.secondaryBlades[i].rotation.x =
+      wing.secondaryBasePitches[i] + rippleScale * 0.34 * (0.6 + 0.4 * phaseShift);
   }
-  const primarySpread = Math.max(0, Math.min(1, u * (0.76 + primaryFan * 0.24) + stretchBlend * 0.44));
+  const primarySpread = Math.max(
+    0,
+    Math.min(1, u * (0.76 + primaryFan * 0.24) + stretchBlend * 0.08 + actU * 0.09),
+  );
   for (let i = 0; i < wing.primaryBlades.length; i++) {
     const f0 = wing.primaryFoldYaws[i];
-    wing.primaryBlades[i].rotation.y = f0 + (wing.primaryFlyYaws[i] - f0) * primarySpread;
+    const phaseShift = Math.cos(i * 0.52 + 0.9);
+    wing.primaryBlades[i].rotation.y =
+      f0 + (wing.primaryFlyYaws[i] - f0) * primarySpread + s * rippleScale * 0.08 * phaseShift;
+    wing.primaryBlades[i].rotation.x =
+      wing.primaryBasePitches[i] + rippleScale * 0.4 * (0.55 + 0.45 * phaseShift);
   }
 }
 
@@ -288,7 +334,9 @@ function createFloorContactShadowTexture(): THREE.CanvasTexture {
 
 export interface WindowBirdRigOptions {
   initialSpecies: WindowBirdSpeciesId;
+  initialCageStyle?: BirdCageStyleId;
   initialCovered?: boolean;
+  initialLullabyEnabled?: boolean;
   initialSeedFillLevel?: number;
   initialWaterSparkle?: number;
   maxAnisotropy: number;
@@ -303,8 +351,18 @@ export interface WindowBirdRig {
   cageZoneHitProxies: THREE.Mesh[];
   getSpecies: () => WindowBirdSpeciesId;
   setSpecies: (species: WindowBirdSpeciesId) => void;
+  getCageStyle: () => BirdCageStyleId;
+  setCageStyle: (style: BirdCageStyleId) => void;
   getCovered: () => boolean;
   setCovered: (covered: boolean) => void;
+  setLullabyMode: (enabled: boolean) => void;
+  triggerFeatherActivation: (intensity?: number) => void;
+  toggleCageDoor: () => boolean;
+  isCageDoorOpen: () => boolean;
+  ringBell: () => void;
+  pushSwing: () => void;
+  triggerTreat: () => void;
+  triggerBath: () => void;
   setHovered: (hovered: boolean) => void;
   setBirdHovered: (hovered: boolean) => void;
   setRingHovered: (hovered: boolean) => void;
@@ -323,6 +381,8 @@ export interface WindowBirdRig {
   interactWithCageZone: (zone: CageInteractiveZone, worldPoint?: THREE.Vector3) => boolean;
   getFlightPhase: () => CageFlightPhase;
   getCurrentPerchSpot: () => CagePerchSpotId;
+  getFloorSeedScatterCount: () => number;
+  getFloorDishWorldPositions: (feederOut: THREE.Vector3, waterOut: THREE.Vector3) => void;
   update: (dt: number) => void;
   dispose: () => void;
 }
@@ -673,6 +733,71 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
     }),
   );
 
+  // Additional materials for detailed bowls, hanging bell toy, golden millet sprig & architectural variants
+  const cupBodyMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x6f5638,
+      metalness: 0.78,
+      roughness: 0.34,
+      roughnessMap: bronzeRoughMap,
+      envMapIntensity: 1.15,
+    }),
+  );
+
+  const bellMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xcfa452,
+      metalness: 0.88,
+      roughness: 0.22,
+      roughnessMap: bronzeRoughMap,
+      envMapIntensity: 1.35,
+    }),
+  );
+
+  const porcelainTrimMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x8ea18e,
+      roughness: 0.36,
+      metalness: 0.08,
+      envMapIntensity: 0.9,
+    }),
+  );
+
+  const timberTrimMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: walnutMap,
+      color: 0xd8b496,
+      roughness: 0.48,
+      metalness: 0.06,
+    }),
+  );
+
+  const milletStalkMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x7a8544,
+      roughness: 0.8,
+      metalness: 0.02,
+    }),
+  );
+
+  const milletGrainMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xe6c164,
+      roughness: 0.72,
+      metalness: 0.04,
+      emissive: new THREE.Color(0x2e2006),
+      emissiveIntensity: 0.14,
+    }),
+  );
+
+  const swingBeadWoodMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xb68452,
+      roughness: 0.56,
+      metalness: 0.05,
+    }),
+  );
+
   // =========================================================================
   // 1. FLOOR CONTACT SHADOW & GRAND ANTIQUE BRONZE FLOOR STAND (~2x SCALE)
   // =========================================================================
@@ -838,12 +963,27 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
     root.add(grain);
   }
 
-  // Brass pull knob on the walnut drawer tray front
-  const trayKnob = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(0.018, 12, 10)),
+  // Sculpted drawer escutcheon front plate & arched brass bail pull handle on the base tray
+  const drawerPlate = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.24, 0.078, 0.016)),
     bronzeAccentMat,
   );
-  trayKnob.position.set(0, trayBottomY + 0.082, cageRadius + 0.03);
+  drawerPlate.position.set(0, trayBottomY + 0.082, cageRadius + 0.018);
+  root.add(drawerPlate);
+
+  const drawerBail = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.036, 0.0068, 8, 18, Math.PI)),
+    ringAccentMat,
+  );
+  drawerBail.rotation.z = Math.PI;
+  drawerBail.position.set(0, trayBottomY + 0.088, cageRadius + 0.032);
+  root.add(drawerBail);
+
+  const trayKnob = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.016, 12, 10)),
+    ringAccentMat,
+  );
+  trayKnob.position.set(0, trayBottomY + 0.088, cageRadius + 0.03);
   root.add(trayKnob);
 
   // Bronze rim bands & slender curved dome bars with generous visual openness
@@ -954,6 +1094,147 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
   topRingGroup.add(topRingCollar);
 
   // =========================================================================
+  // 2b. THREE ARCHITECTURAL CAGE STYLE ACCENT GROUPS (TOGGLED BY STYLE)
+  // =========================================================================
+  // Shared delicate seed-guard rail circling the lower tray rim (gap at doorway)
+  const seedGuardArcSpan = Math.PI * 2 - doorHalfAngle * 2;
+  const seedGuardRail = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(barRadius + 0.005, 0.0065, 8, 44, seedGuardArcSpan)),
+    bronzeAccentMat,
+  );
+  seedGuardRail.rotation.x = Math.PI / 2;
+  seedGuardRail.rotation.z = Math.PI / 2 + doorHalfAngle;
+  seedGuardRail.position.y = trayTopY + 0.09;
+  root.add(seedGuardRail);
+
+  // Variant 1: Brass Victorian — scalloped antique-gold eaves filigree arches & baroque crown rosette
+  const victorianFiligreeGroup = new THREE.Group();
+  victorianFiligreeGroup.name = 'CageVariantVictorianFiligree';
+  const filigreeArchGeo = trackGeo(new THREE.TorusGeometry(0.095, 0.0062, 7, 14, Math.PI));
+  const filigreeBeadGeo = trackGeo(new THREE.SphereGeometry(0.011, 8, 7));
+  const filigreeCount = 18;
+  for (let i = 0; i < filigreeCount; i++) {
+    const ang = (i / filigreeCount) * Math.PI * 2;
+    const normAng = Math.atan2(Math.sin(ang), Math.cos(ang));
+    if (Math.abs(normAng) < doorHalfAngle - 0.05) continue;
+    const arch = new THREE.Mesh(filigreeArchGeo, ringAccentMat);
+    arch.position.set(Math.sin(ang) * (barRadius + 0.004), eavesY - 0.015, Math.cos(ang) * (barRadius + 0.004));
+    arch.rotation.y = ang;
+    arch.rotation.z = Math.PI;
+    victorianFiligreeGroup.add(arch);
+
+    const dropBead = new THREE.Mesh(filigreeBeadGeo, ringAccentMat);
+    dropBead.position.set(
+      Math.sin(ang) * (barRadius + 0.006),
+      eavesY - 0.112,
+      Math.cos(ang) * (barRadius + 0.006),
+    );
+    victorianFiligreeGroup.add(dropBead);
+  }
+  const crownRosette = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(barRadius * 0.38, 0.0085, 8, 30)),
+    ringAccentMat,
+  );
+  crownRosette.rotation.x = Math.PI / 2;
+  crownRosette.position.y = eavesY + 0.53;
+  victorianFiligreeGroup.add(crownRosette);
+  root.add(victorianFiligreeGroup);
+
+  // Variant 2: Porcelain Conservatory — botanical double-arch colonnade, sage glazed frieze & leaf crown
+  const conservatoryArchGroup = new THREE.Group();
+  conservatoryArchGroup.name = 'CageVariantPorcelainConservatory';
+  const conservatoryFrieze = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(cageRadius + 0.014, 0.018, 10, 44)),
+    porcelainTrimMat,
+  );
+  conservatoryFrieze.rotation.x = Math.PI / 2;
+  conservatoryFrieze.position.y = trayTopY - 0.045;
+  conservatoryArchGroup.add(conservatoryFrieze);
+
+  const conservatoryUpperGallery = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(barRadius + 0.011, 0.012, 10, 44)),
+    porcelainTrimMat,
+  );
+  conservatoryUpperGallery.rotation.x = Math.PI / 2;
+  conservatoryUpperGallery.position.y = eavesY - 0.095;
+  conservatoryArchGroup.add(conservatoryUpperGallery);
+
+  const gothicArchGeo = trackGeo(new THREE.TorusGeometry(0.115, 0.0075, 8, 16, Math.PI));
+  for (let i = 0; i < 12; i++) {
+    const ang = ((i + 0.5) / 12) * Math.PI * 2;
+    const normAng = Math.atan2(Math.sin(ang), Math.cos(ang));
+    if (Math.abs(normAng) < doorHalfAngle - 0.04) continue;
+    const arch = new THREE.Mesh(gothicArchGeo, ringAccentMat);
+    arch.position.set(
+      Math.sin(ang) * (barRadius + 0.008),
+      eavesY - 0.095,
+      Math.cos(ang) * (barRadius + 0.008),
+    );
+    arch.rotation.y = ang;
+    conservatoryArchGroup.add(arch);
+  }
+  const botanicalCrownLeafGeo = trackGeo(new THREE.SphereGeometry(0.022, 8, 7));
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * Math.PI * 2;
+    const leaf = new THREE.Mesh(botanicalCrownLeafGeo, porcelainTrimMat);
+    leaf.scale.set(0.65, 1.45, 0.32);
+    leaf.position.set(Math.sin(ang) * 0.096, domePeakY + 0.02, Math.cos(ang) * 0.096);
+    leaf.rotation.y = ang;
+    leaf.rotation.x = 0.42;
+    conservatoryArchGroup.add(leaf);
+  }
+  conservatoryArchGroup.visible = false;
+  root.add(conservatoryArchGroup);
+
+  // Variant 3: Walnut Pavilion — 6 carved walnut architectural pilasters, timber eaves cornice & pavilion cupola ribs
+  const walnutPavilionGroup = new THREE.Group();
+  walnutPavilionGroup.name = 'CageVariantWalnutPavilion';
+  const pavilionCornice = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(barRadius + 0.032, barRadius + 0.016, 0.068, 24, 1, true)),
+    timberTrimMat,
+  );
+  pavilionCornice.position.y = eavesY + 0.01;
+  walnutPavilionGroup.add(pavilionCornice);
+
+  const pavilionCorniceRim = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(barRadius + 0.032, 0.011, 8, 36)),
+    ringAccentMat,
+  );
+  pavilionCorniceRim.rotation.x = Math.PI / 2;
+  pavilionCorniceRim.position.y = eavesY + 0.044;
+  walnutPavilionGroup.add(pavilionCorniceRim);
+
+  const pilasterH = eavesY - trayTopY;
+  const pilasterGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.022, pilasterH, 10));
+  const pilasterCapGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.02, 0.032, 10));
+  const pilasterAngles = [-2.52, -1.62, -0.78, 0.78, 1.62, 2.52];
+  for (const ang of pilasterAngles) {
+    const px = Math.sin(ang) * (barRadius + 0.008);
+    const pz = Math.cos(ang) * (barRadius + 0.008);
+    const pilaster = new THREE.Mesh(pilasterGeo, timberTrimMat);
+    pilaster.position.set(px, trayTopY + pilasterH * 0.5, pz);
+    pilaster.castShadow = true;
+    walnutPavilionGroup.add(pilaster);
+
+    const capTop = new THREE.Mesh(pilasterCapGeo, ringAccentMat);
+    capTop.position.set(px, eavesY - 0.02, pz);
+    walnutPavilionGroup.add(capTop);
+
+    const capBot = new THREE.Mesh(pilasterCapGeo, ringAccentMat);
+    capBot.position.set(px, trayTopY + 0.02, pz);
+    walnutPavilionGroup.add(capBot);
+  }
+  const pavilionCupolaRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(barRadius * 0.675, 0.016, 10, 36)),
+    timberTrimMat,
+  );
+  pavilionCupolaRing.rotation.x = Math.PI / 2;
+  pavilionCupolaRing.position.y = eavesY + 0.39;
+  walnutPavilionGroup.add(pavilionCupolaRing);
+  walnutPavilionGroup.visible = false;
+  root.add(walnutPavilionGroup);
+
+  // =========================================================================
   // 3. ARCHED DOORWAY FRAME & AJAR HINGED BRONZE DOOR (приоткрытая дверца)
   // =========================================================================
   const doorJambHeight = doorTopY - trayTopY;
@@ -1023,10 +1304,25 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
 
   const latchHook = new THREE.Mesh(
     trackGeo(new THREE.TorusGeometry(0.017, 0.0044, 6, 12, Math.PI * 1.2)),
-    bronzeAccentMat,
+    ringAccentMat,
   );
   latchHook.position.set(doorWidth + 0.009, doorHeight * 0.52, 0.012);
   doorPivot.add(latchHook);
+
+  // Decorative ornate arch & center brass medallion on the interactive hinged cage door
+  const doorMedallion = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.058, 0.0065, 8, 20)),
+    ringAccentMat,
+  );
+  doorMedallion.position.set(doorWidth * 0.5, doorHeight * 0.5, 0.002);
+  doorPivot.add(doorMedallion);
+
+  const doorUpperArch = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(doorWidth * 0.44, 0.0062, 8, 18, Math.PI)),
+    ringAccentMat,
+  );
+  doorUpperArch.position.set(doorWidth * 0.5, doorHeight - doorWidth * 0.44, 0.001);
+  doorPivot.add(doorUpperArch);
 
   // =========================================================================
   // 4. NATURAL WOODEN PERCH, SEED BOWL & FRESH WATER DISH
@@ -1079,7 +1375,7 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
   swingPivot.position.set(0, CAGE_SWING_PIVOT_Y, CAGE_SWING_PIVOT_Z);
   root.add(swingPivot);
 
-  const swingHalfWidth = 0.185;
+  const swingHalfWidth = 0.17;
   const swingHookGeo = trackGeo(new THREE.TorusGeometry(0.015, 0.0042, 8, 16));
   const swingRodGeo = trackGeo(new THREE.CylinderGeometry(0.0042, 0.0042, CAGE_SWING_ROPE_LEN, 8));
   const swingCapGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 0.022, 12));
@@ -1105,6 +1401,21 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
     const endCap = new THREE.Mesh(swingCapGeo, bronzeAccentMat);
     endCap.position.set(sx * swingHalfWidth, -CAGE_SWING_ROPE_LEN, 0);
     swingPivot.add(endCap);
+
+    // Decorative turned wood & brass toy beads threaded along the swing hanger rods
+    for (let bi = 0; bi < 3; bi++) {
+      const frac = 0.24 + bi * 0.22;
+      const bead = new THREE.Mesh(
+        trackGeo(new THREE.SphereGeometry(bi === 1 ? 0.014 : 0.011, 10, 8)),
+        bi === 1 ? ringAccentMat : swingBeadWoodMat,
+      );
+      bead.position.set(
+        sx * (swingHalfWidth * 0.65 + (swingHalfWidth * 0.35) * frac),
+        -0.008 - (CAGE_SWING_ROPE_LEN - 0.008) * frac,
+        0,
+      );
+      swingPivot.add(bead);
+    }
   }
 
   const swingBarMesh = new THREE.Mesh(
@@ -1139,120 +1450,460 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
   swingBirdShadow.renderOrder = 1;
   swingPivot.add(swingBirdShadow);
 
-  // Right-side antique bronze seed cup (level rises dynamically when feeding)
-  const seedCupPos = new THREE.Vector3(barRadius * 0.66, trayTopY + 0.125, barRadius * 0.14);
-  const seedCupGroup = new THREE.Group();
-  seedCupGroup.position.copy(seedCupPos);
-  const cupBodyGeo = trackGeo(new THREE.CylinderGeometry(0.088, 0.066, 0.095, 20));
-  const cupRimGeo = trackGeo(new THREE.TorusGeometry(0.088, 0.009, 8, 24));
-  const seedCupBody = new THREE.Mesh(cupBodyGeo, bronzeAccentMat);
-  seedCupBody.castShadow = true;
-  seedCupBody.receiveShadow = true;
-  seedCupGroup.add(seedCupBody);
-  const seedCupRim = new THREE.Mesh(cupRimGeo, ringAccentMat);
-  seedCupRim.rotation.x = Math.PI / 2;
-  seedCupRim.position.y = 0.047;
-  seedCupGroup.add(seedCupRim);
+  // =========================================================================
+  // 4.5 INTERACTIVE CAGE-FLOOR SEED FEEDER (SCATTERING 3D GRAINS) & FLOOR WATER SAUCER
+  // =========================================================================
+  const trayFloorY = trayTopY - 0.036; // 1.484 — exact flush bottom tray surface
+  const floorTrayInnerRadius = cageRadius - 0.045;
 
-  const seedMound = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(0.076, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56)),
-    seedMat,
-  );
-  seedMound.position.y = 0.024;
-  seedMound.receiveShadow = true;
-  seedCupGroup.add(seedMound);
-  root.add(seedCupGroup);
+  // --- A) Sculpted Floor Seed Feeder with arched brass canopy & dynamic 3D scattering grains ---
+  const floorFeederPos = new THREE.Vector3(-0.16, trayFloorY, 0.21);
+  const floorFeederGroup = new THREE.Group();
+  floorFeederGroup.name = 'WindowBirdFloorFeeder';
+  floorFeederGroup.position.copy(floorFeederPos);
+  root.add(floorFeederGroup);
 
-  // Left-side antique bronze fresh-water dish (shimmers & ripples on care/groom)
-  const waterCupPos = new THREE.Vector3(-barRadius * 0.64, trayTopY + 0.125, barRadius * 0.16);
-  const waterCupGroup = new THREE.Group();
-  waterCupGroup.position.copy(waterCupPos);
-  const waterCupBody = new THREE.Mesh(cupBodyGeo, bronzeAccentMat);
-  waterCupBody.castShadow = true;
-  waterCupBody.receiveShadow = true;
-  waterCupGroup.add(waterCupBody);
-  const waterCupRim = new THREE.Mesh(cupRimGeo, ringAccentMat);
-  waterCupRim.rotation.x = Math.PI / 2;
-  waterCupRim.position.y = 0.047;
-  waterCupGroup.add(waterCupRim);
-
-  // Subtle ambient contact shadows cast by the raised seed & water cups onto the oiled-walnut tray floor
-  const bowlFloorShadowMat = trackMat(
+  const floorDishShadowMat = trackMat(
     new THREE.MeshBasicMaterial({
       map: floorContactShadowTex,
       transparent: true,
-      opacity: 0.36,
+      opacity: 0.56,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     }),
   );
-  const bowlFloorShadowGeo = trackGeo(new THREE.CircleGeometry(0.11, 18));
-  for (const cupPos of [seedCupPos, waterCupPos]) {
-    const bowlShadow = new THREE.Mesh(bowlFloorShadowGeo, bowlFloorShadowMat);
-    bowlShadow.rotation.x = -Math.PI / 2;
-    bowlShadow.position.set(cupPos.x, trayTopY - 0.0348, cupPos.z);
-    bowlShadow.renderOrder = 1;
-    root.add(bowlShadow);
+  const floorFeederShadow = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(0.148, 22)),
+    floorDishShadowMat,
+  );
+  floorFeederShadow.rotation.x = -Math.PI / 2;
+  floorFeederShadow.position.y = 0.0014;
+  floorFeederShadow.renderOrder = 1;
+  floorFeederGroup.add(floorFeederShadow);
+
+  // Turned pedestal saucer profile (bottom-center grounded at y = 0)
+  const floorFeederProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.092, 0.0),
+    new THREE.Vector2(0.098, 0.009),
+    new THREE.Vector2(0.086, 0.019),
+    new THREE.Vector2(0.106, 0.034),
+    new THREE.Vector2(0.118, 0.044),
+    new THREE.Vector2(0.106, 0.046),
+    new THREE.Vector2(0.092, 0.02),
+    new THREE.Vector2(0.0, 0.015),
+  ];
+  const floorFeederSaucer = new THREE.Mesh(
+    trackGeo(new THREE.LatheGeometry(floorFeederProfile, 28)),
+    cupBodyMat,
+  );
+  floorFeederSaucer.castShadow = true;
+  floorFeederSaucer.receiveShadow = true;
+  floorFeederGroup.add(floorFeederSaucer);
+
+  const floorFeederRim = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.113, 0.0072, 10, 28)),
+    ringAccentMat,
+  );
+  floorFeederRim.rotation.x = Math.PI / 2;
+  floorFeederRim.position.y = 0.045;
+  floorFeederRim.castShadow = true;
+  floorFeederGroup.add(floorFeederRim);
+
+  // Decorative scalloped brass beads around the feeder rim
+  const rimBeadGeo = trackGeo(new THREE.SphereGeometry(0.0068, 8, 7));
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+    const bead = new THREE.Mesh(rimBeadGeo, ringAccentMat);
+    bead.position.set(Math.cos(a) * 0.115, 0.045, Math.sin(a) * 0.115);
+    floorFeederGroup.add(bead);
   }
 
-  const waterSurface = new THREE.Mesh(
-    trackGeo(new THREE.CircleGeometry(0.078, 22)),
+  // Graceful miniature arched brass handle/canopy over the floor feeder
+  const feederArchCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.098, 0.042, 0),
+    new THREE.Vector3(-0.088, 0.108, 0),
+    new THREE.Vector3(0, 0.138, 0),
+    new THREE.Vector3(0.088, 0.108, 0),
+    new THREE.Vector3(0.098, 0.042, 0),
+  ]);
+  const feederArch = new THREE.Mesh(
+    trackGeo(new THREE.TubeGeometry(feederArchCurve, 22, 0.0065, 8, false)),
+    bronzeAccentMat,
+  );
+  feederArch.castShadow = true;
+  floorFeederGroup.add(feederArch);
+
+  const feederApexFinial = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.0135, 10, 8)),
+    ringAccentMat,
+  );
+  feederApexFinial.position.set(0, 0.145, 0);
+  feederApexFinial.castShadow = true;
+  floorFeederGroup.add(feederApexFinial);
+
+  // Miniature turned wooden resting lip with brass end-caps along the front of the feeder saucer
+  const feederFrontBar = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0068, 0.0068, 0.092, 10)),
+    perchWoodMat,
+  );
+  feederFrontBar.rotation.z = Math.PI / 2;
+  feederFrontBar.position.set(0, 0.046, 0.12);
+  feederFrontBar.castShadow = true;
+  floorFeederGroup.add(feederFrontBar);
+
+  const barCapGeo = trackGeo(new THREE.SphereGeometry(0.0082, 8, 6));
+  for (const sx of [-1, 1]) {
+    const cap = new THREE.Mesh(barCapGeo, ringAccentMat);
+    cap.position.set(sx * 0.048, 0.046, 0.12);
+    floorFeederGroup.add(cap);
+  }
+
+  // Heaped golden seed mound inside the floor feeder saucer (scales with seedFillLevel)
+  const floorSeedMound = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.094, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52)),
+    seedMat,
+  );
+  floorSeedMound.position.y = 0.022;
+  floorSeedMound.receiveShadow = true;
+  floorFeederGroup.add(floorSeedMound);
+
+  // Distinct grain materials for the 28 dynamic 3D scattering seeds
+  const scatterMilletMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf0c95e,
+      roughness: 0.6,
+      metalness: 0.04,
+      emissive: new THREE.Color(0x3a2605),
+      emissiveIntensity: 0.16,
+    }),
+  );
+  const scatterOatMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xe9d6a7,
+      roughness: 0.68,
+      metalness: 0.03,
+      emissive: new THREE.Color(0x281f0b),
+      emissiveIntensity: 0.1,
+    }),
+  );
+  const scatterSunflowerMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b3835,
+      roughness: 0.5,
+      metalness: 0.08,
+      emissive: new THREE.Color(0x141210),
+      emissiveIntensity: 0.08,
+    }),
+  );
+
+  const floorSeedPool = createFloorSeedScatterPool(
+    28,
+    floorFeederPos.x,
+    floorFeederPos.z,
+    trayFloorY,
+    floorTrayInnerRadius,
+    0x7b4c291f,
+  );
+  const floorScatterSeedGeo = trackGeo(new THREE.SphereGeometry(0.0115, 8, 6));
+  const floorScatterSeedMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < floorSeedPool.seeds.length; i++) {
+    const s = floorSeedPool.seeds[i];
+    const mat =
+      s.variant === 'millet'
+        ? scatterMilletMat
+        : s.variant === 'oat'
+          ? scatterOatMat
+          : scatterSunflowerMat;
+    const mesh = new THREE.Mesh(floorScatterSeedGeo, mat);
+    if (s.variant === 'millet') {
+      mesh.scale.set(0.88 * s.scale, 0.72 * s.scale, 0.96 * s.scale);
+    } else if (s.variant === 'oat') {
+      mesh.scale.set(0.68 * s.scale, 0.58 * s.scale, 1.48 * s.scale);
+    } else {
+      mesh.scale.set(0.76 * s.scale, 0.56 * s.scale, 1.32 * s.scale);
+    }
+    mesh.position.set(s.x, s.y, s.z);
+    mesh.rotation.set(s.rotX, s.rotY, s.rotZ);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    root.add(mesh);
+    floorScatterSeedMeshes.push(mesh);
+  }
+
+  // --- B) Sculpted Floor Water Dish / Bath Saucer with Concentric Ripples & Splash Droplets ---
+  const floorWaterPos = new THREE.Vector3(0.15, trayFloorY, 0.22);
+  const floorWaterGroup = new THREE.Group();
+  floorWaterGroup.name = 'WindowBirdFloorWaterDish';
+  floorWaterGroup.position.copy(floorWaterPos);
+  root.add(floorWaterGroup);
+
+  const floorWaterShadow = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(0.154, 22)),
+    floorDishShadowMat,
+  );
+  floorWaterShadow.rotation.x = -Math.PI / 2;
+  floorWaterShadow.position.y = 0.0014;
+  floorWaterShadow.renderOrder = 1;
+  floorWaterGroup.add(floorWaterShadow);
+
+  const floorWaterProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.095, 0.0),
+    new THREE.Vector2(0.102, 0.008),
+    new THREE.Vector2(0.092, 0.017),
+    new THREE.Vector2(0.114, 0.03),
+    new THREE.Vector2(0.124, 0.039),
+    new THREE.Vector2(0.112, 0.041),
+    new THREE.Vector2(0.098, 0.018),
+    new THREE.Vector2(0.0, 0.012),
+  ];
+  const floorWaterSaucer = new THREE.Mesh(
+    trackGeo(new THREE.LatheGeometry(floorWaterProfile, 28)),
+    cupBodyMat,
+  );
+  floorWaterSaucer.castShadow = true;
+  floorWaterSaucer.receiveShadow = true;
+  floorWaterGroup.add(floorWaterSaucer);
+
+  const floorWaterRim = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.119, 0.0072, 10, 28)),
+    ringAccentMat,
+  );
+  floorWaterRim.rotation.x = Math.PI / 2;
+  floorWaterRim.position.y = 0.04;
+  floorWaterRim.castShadow = true;
+  floorWaterGroup.add(floorWaterRim);
+
+  // Sculpted brass twin-leaf ornament nestled along the rim of the floor water saucer
+  const rimLeafGeo = trackGeo(new THREE.SphereGeometry(0.015, 8, 6));
+  for (const dir of [-1, 1]) {
+    const leaf = new THREE.Mesh(rimLeafGeo, ringAccentMat);
+    leaf.scale.set(1.5, 0.28, 0.72);
+    leaf.position.set(0.118, 0.045, dir * 0.022);
+    leaf.rotation.set(dir * 0.25, -dir * 0.5, 0.24);
+    floorWaterGroup.add(leaf);
+  }
+  const rimPearl = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.009, 8, 7)),
+    ringAccentMat,
+  );
+  rimPearl.position.set(0.124, 0.047, 0);
+  floorWaterGroup.add(rimPearl);
+
+  // Shimmering aqua water basin surface inside the floor saucer
+  const floorWaterSurface = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(0.106, 28)),
     waterMat,
   );
-  waterSurface.rotation.x = -Math.PI / 2;
-  waterSurface.position.y = 0.036;
-  waterCupGroup.add(waterSurface);
+  floorWaterSurface.rotation.x = -Math.PI / 2;
+  floorWaterSurface.position.y = 0.03;
+  floorWaterGroup.add(floorWaterSurface);
 
-  const waterRippleMat = trackMat(
+  // Soft translucent depth ring around inner water perimeter for crystalline glass-bowl realism
+  const floorWaterDepthRing = new THREE.Mesh(
+    trackGeo(new THREE.RingGeometry(0.076, 0.105, 28)),
+    trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x3b7899,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      }),
+    ),
+  );
+  floorWaterDepthRing.rotation.x = -Math.PI / 2;
+  floorWaterDepthRing.position.y = 0.0308;
+  floorWaterGroup.add(floorWaterDepthRing);
+
+  // Subtle bright center caustic highlight shimmer on the floor water surface
+  const floorWaterGlintMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: 0xdff5ff,
+      color: 0xf4fcff,
       transparent: true,
-      opacity: 0,
+      opacity: 0.3,
       depthWrite: false,
     }),
   );
-  const waterRipple = new THREE.Mesh(
-    trackGeo(new THREE.RingGeometry(0.024, 0.036, 22)),
-    waterRippleMat,
+  const floorWaterGlint = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(0.034, 16)),
+    floorWaterGlintMat,
   );
-  waterRipple.rotation.x = -Math.PI / 2;
-  waterRipple.position.y = 0.039;
-  waterRipple.visible = false;
-  waterCupGroup.add(waterRipple);
-  root.add(waterCupGroup);
+  floorWaterGlint.rotation.x = -Math.PI / 2;
+  floorWaterGlint.position.set(-0.026, 0.0315, -0.022);
+  floorWaterGroup.add(floorWaterGlint);
 
-  // =========================================================================
-  // 4b. CARE FEEDBACK PARTICLES (FALLING SEEDS & FLOATING WARM CARE SPARKLES)
-  // =========================================================================
-  interface FallingSeedParticle {
+  // Three staggered concentric expanding ripple rings on the floor water saucer
+  interface FloorWaterRippleRing {
     mesh: THREE.Mesh;
-    offsetX: number;
-    offsetZ: number;
-    startY: number;
-    delay: number;
-    speed: number;
+    mat: THREE.MeshBasicMaterial;
+    phaseOffset: number;
   }
-  const fallingSeeds: FallingSeedParticle[] = [];
-  const seedPelletGeo = trackGeo(new THREE.SphereGeometry(0.011, 7, 6));
-  for (let i = 0; i < 14; i++) {
-    const m = new THREE.Mesh(seedPelletGeo, seedMat);
-    m.scale.set(0.8, 1.35, 0.8);
-    m.visible = false;
-    root.add(m);
-    const ang = (i / 14) * Math.PI * 2 + i * 0.4;
-    const rad = 0.01 + (i % 4) * 0.014;
-    fallingSeeds.push({
-      mesh: m,
-      offsetX: Math.cos(ang) * rad,
-      offsetZ: Math.sin(ang) * rad,
-      startY: seedCupPos.y + 0.42 + (i % 3) * 0.06,
-      delay: i * 0.045,
-      speed: 0.72 + (i % 3) * 0.14,
+  const floorWaterRipples: FloorWaterRippleRing[] = [];
+  const floorWaterRippleGeo = trackGeo(new THREE.RingGeometry(0.02, 0.033, 28));
+  for (let i = 0; i < 3; i++) {
+    const rMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xf4fcff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      }),
+    );
+    const rMesh = new THREE.Mesh(floorWaterRippleGeo, rMat);
+    rMesh.rotation.x = -Math.PI / 2;
+    rMesh.position.y = 0.0325 + i * 0.0005;
+    rMesh.visible = false;
+    floorWaterGroup.add(rMesh);
+    floorWaterRipples.push({
+      mesh: rMesh,
+      mat: rMat,
+      phaseOffset: i / 3,
     });
   }
 
+  // 14 glistening water splash droplets arcing cleanly out of the floor water dish
+  interface FloorWaterDroplet {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    vx: number;
+    vy: number;
+    vz: number;
+    delay: number;
+  }
+  const floorWaterDroplets: FloorWaterDroplet[] = [];
+  const floorDropGeo = trackGeo(new THREE.SphereGeometry(0.0095, 7, 6));
+  for (let i = 0; i < 14; i++) {
+    const dMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xe4f7ff : 0x9cdbf8,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      }),
+    );
+    const mesh = new THREE.Mesh(floorDropGeo, dMat);
+    mesh.visible = false;
+    root.add(mesh);
+    const ang = (i / 14) * Math.PI * 2 + 0.45;
+    const speedR = 0.14 + (i % 4) * 0.052;
+    floorWaterDroplets.push({
+      mesh,
+      mat: dMat,
+      vx: Math.cos(ang) * speedR,
+      vy: 0.38 + (i % 3) * 0.11,
+      vz: Math.sin(ang) * speedR,
+      delay: (i % 5) * 0.075,
+    });
+  }
+
+  // =========================================================================
+  // 4a. INTERACTIVE HANGING BRASS BELL TOY & CLIPPED GOLDEN MILLET TREAT SPRIG
+  // =========================================================================
+  const bellPivot = new THREE.Group();
+  bellPivot.name = 'WindowBirdcageBellToy';
+  bellPivot.position.set(0.32, eavesY - 0.02, 0.14);
+  root.add(bellPivot);
+
+  const bellTopRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.014, 0.0038, 7, 14)),
+    ringAccentMat,
+  );
+  bellPivot.add(bellTopRing);
+
+  const bellChain = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0036, 0.0036, 0.18, 7)),
+    bronzeAccentMat,
+  );
+  bellChain.position.y = -0.092;
+  bellPivot.add(bellChain);
+
+  for (const by of [-0.055, -0.115]) {
+    const chainBead = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.009, 8, 7)),
+      ringAccentMat,
+    );
+    chainBead.position.y = by;
+    bellPivot.add(chainBead);
+  }
+
+  const bellProfile = [
+    new THREE.Vector2(0.0, -0.175),
+    new THREE.Vector2(0.015, -0.178),
+    new THREE.Vector2(0.025, -0.195),
+    new THREE.Vector2(0.032, -0.228),
+    new THREE.Vector2(0.044, -0.264),
+    new THREE.Vector2(0.051, -0.278),
+    new THREE.Vector2(0.045, -0.282),
+    new THREE.Vector2(0.037, -0.265),
+  ];
+  const bellShell = new THREE.Mesh(trackGeo(new THREE.LatheGeometry(bellProfile, 22)), bellMat);
+  bellShell.castShadow = true;
+  bellPivot.add(bellShell);
+
+  const bellClapperPivot = new THREE.Group();
+  bellClapperPivot.position.set(0, -0.21, 0);
+  bellPivot.add(bellClapperPivot);
+  const bellClapperStem = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.0028, 0.0028, 0.072, 6)),
+    bronzeAccentMat,
+  );
+  bellClapperStem.position.y = -0.036;
+  bellClapperPivot.add(bellClapperStem);
+  const bellClapperBall = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.0115, 10, 8)),
+    ringAccentMat,
+  );
+  bellClapperBall.position.y = -0.074;
+  bellClapperPivot.add(bellClapperBall);
+
+  // Clipped golden millet treat sprig on the left side near the wooden perch
+  const milletPivot = new THREE.Group();
+  milletPivot.name = 'WindowBirdcageMilletSprig';
+  milletPivot.position.set(-barRadius * 0.84, perchY + 0.08, 0.15);
+  root.add(milletPivot);
+
+  const milletClip = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.016, 0.0048, 7, 14)),
+    ringAccentMat,
+  );
+  milletClip.rotation.y = Math.PI / 2;
+  milletPivot.add(milletClip);
+
+  const milletCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.055, -0.025, 0.01),
+    new THREE.Vector3(0.115, -0.082, 0.02),
+    new THREE.Vector3(0.155, -0.155, 0.015),
+  ]);
+  const milletStalk = new THREE.Mesh(
+    trackGeo(new THREE.TubeGeometry(milletCurve, 12, 0.0045, 6, false)),
+    milletStalkMat,
+  );
+  milletPivot.add(milletStalk);
+
+  const milletClusterGeo = trackGeo(new THREE.SphereGeometry(0.016, 8, 7));
+  for (let i = 0; i < 12; i++) {
+    const t = 0.22 + (i / 11) * 0.76;
+    const pt = milletCurve.getPoint(t);
+    const angle = i * 2.15;
+    const lobe = new THREE.Mesh(milletClusterGeo, milletGrainMat);
+    const s = 0.76 + Math.sin(t * Math.PI) * 0.42;
+    lobe.scale.set(s * 0.9, s * 1.15, s * 0.85);
+    lobe.position.set(
+      pt.x + Math.cos(angle) * 0.014,
+      pt.y + Math.sin(angle * 0.7) * 0.008,
+      pt.z + Math.sin(angle) * 0.014,
+    );
+    lobe.castShadow = true;
+    milletPivot.add(lobe);
+  }
+
+  // =========================================================================
+  // 4b. CARE FEEDBACK PARTICLES (FLOATING WARM CARE SPARKLES)
+  // =========================================================================
   interface CareSparkleParticle {
     mesh: THREE.Mesh;
     mat: THREE.MeshBasicMaterial;
@@ -1346,9 +1997,7 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
   let waterSparkle = options.initialWaterSparkle ?? 0.8;
 
   // Ephemeral care FX timers
-  let feedFxTimer = 0;
   let sparkleFxTimer = 0;
-  let rippleFxTimer = 0;
 
   (Object.keys(speciesMap) as WindowBirdSpeciesId[]).forEach((id) => {
     const parts = speciesMap[id];
@@ -1358,16 +2007,18 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
 
   const applyCareBowlVisuals = () => {
     const clampedSeed = Math.max(0.25, Math.min(1, seedFillLevel));
-    seedMound.scale.set(
-      0.86 + clampedSeed * 0.16,
-      0.22 + clampedSeed * 0.44,
-      0.86 + clampedSeed * 0.16,
+    floorSeedMound.scale.set(
+      0.88 + clampedSeed * 0.14,
+      0.28 + clampedSeed * 0.44,
+      0.88 + clampedSeed * 0.14,
     );
-    seedMound.position.y = 0.01 + clampedSeed * 0.022;
+    floorSeedMound.position.y = 0.015 + clampedSeed * 0.016;
 
     const clampedWater = Math.max(0.25, Math.min(1, waterSparkle));
     waterMat.opacity = 0.72 + clampedWater * 0.22;
-    waterSurface.position.y = 0.024 + clampedWater * 0.015;
+    floorWaterSurface.position.y = 0.025 + clampedWater * 0.008;
+    floorWaterGlint.position.y = floorWaterSurface.position.y + 0.0014;
+    floorWaterGlintMat.opacity = 0.16 + clampedWater * 0.18;
   };
   applyCareBowlVisuals();
 
@@ -1541,24 +2192,6 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
     trayTopY - 0.015,
     0,
   );
-  const seedCupHitProxy = makeZoneProxy(
-    'WindowBirdSeedCupHitProxy',
-    'seed-bowl',
-    new THREE.SphereGeometry(0.115, 10, 8),
-    root,
-    seedCupPos.x,
-    seedCupPos.y + 0.02,
-    seedCupPos.z,
-  );
-  const waterCupHitProxy = makeZoneProxy(
-    'WindowBirdWaterCupHitProxy',
-    'water-bowl',
-    new THREE.SphereGeometry(0.115, 10, 8),
-    root,
-    waterCupPos.x,
-    waterCupPos.y + 0.02,
-    waterCupPos.z,
-  );
   const doorHitProxy = makeZoneProxy(
     'WindowBirdDoorHitProxy',
     'door',
@@ -1568,10 +2201,48 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
     doorHeight * 0.5,
     0,
   );
+  const bellHitProxy = makeZoneProxy(
+    'WindowBirdBellHitProxy',
+    'bell',
+    new THREE.SphereGeometry(0.11, 10, 8),
+    bellPivot,
+    0,
+    -0.23,
+    0,
+  );
+  const treatHitProxy = makeZoneProxy(
+    'WindowBirdTreatHitProxy',
+    'treat',
+    new THREE.SphereGeometry(0.125, 10, 8),
+    milletPivot,
+    0.09,
+    -0.08,
+    0.015,
+  );
+  const floorFeederHitProxy = makeZoneProxy(
+    'WindowBirdFloorFeederHitProxy',
+    'floor-feeder',
+    new THREE.CylinderGeometry(0.145, 0.145, 0.175, 14),
+    root,
+    floorFeederPos.x,
+    floorFeederPos.y + 0.085,
+    floorFeederPos.z,
+  );
+  const floorWaterHitProxy = makeZoneProxy(
+    'WindowBirdFloorWaterHitProxy',
+    'floor-water',
+    new THREE.CylinderGeometry(0.148, 0.148, 0.135, 14),
+    root,
+    floorWaterPos.x,
+    floorWaterPos.y + 0.065,
+    floorWaterPos.z,
+  );
   const cageZoneHitProxies: THREE.Mesh[] = [
+    floorFeederHitProxy,
+    floorWaterHitProxy,
+    bellHitProxy,
+    treatHitProxy,
     swingHitProxy,
-    seedCupHitProxy,
-    waterCupHitProxy,
     perchHitProxy,
     doorHitProxy,
     floorHitProxy,
@@ -1595,21 +2266,142 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
   const skeletonAnim = createAvianSkeletonAnimState(20260917);
   const directPetState = createDirectPettingState();
   const flightState = createCageFlightState(20261105);
+  const featherActivation = createFeatherActivationState();
+  let activeCageStyle: BirdCageStyleId = sanitizeBirdCageStyle(
+    options.initialCageStyle ?? DEFAULT_WINDOW_BIRD_CAGE_STYLE,
+  );
+  let lullabyMode = Boolean(options.initialLullabyEnabled);
   let singingIntensity = 0;
   let covered = Boolean(options.initialCovered);
   let coverProgress = covered ? 1 : 0;
+  let doorOpen = true;
+  let doorOpenProgress = 1;
   let ringClickPulse = 0;
   let furElapsedSec = 0;
   let smoothFacingYaw = 0.16;
   let doorSwingOffset = 0;
   let doorSwingVel = 0;
+  let bellAngle = 0;
+  let bellVel = 0;
+  let milletSway = 0;
+  let milletVel = 0;
+  let floorWaterRippleTimer = 0;
+  let floorWaterSplashTimer = 0;
+  let floorFeederWiggle = 0;
+  let floorFeederWiggleVel = 0;
+
+  const syncFloorScatterSeedMeshes = () => {
+    for (let i = 0; i < floorSeedPool.seeds.length; i++) {
+      const s = floorSeedPool.seeds[i];
+      const mesh = floorScatterSeedMeshes[i];
+      mesh.position.set(s.x, s.y, s.z);
+      mesh.rotation.set(s.rotX, s.rotY, s.rotZ);
+    }
+  };
+
+  const triggerFloorFeederScatterFx = () => {
+    triggerFloorSeedScatter(
+      floorSeedPool,
+      floorFeederPos.x,
+      floorFeederPos.z,
+      trayFloorY,
+      floorTrayInnerRadius,
+      reducedMotion,
+    );
+    syncFloorScatterSeedMeshes();
+    if (!reducedMotion) {
+      floorFeederWiggleVel = 4.6;
+      sparkleFxTimer = Math.max(sparkleFxTimer, 1.85);
+    }
+  };
+
+  const triggerFloorWaterSplashFx = () => {
+    if (!reducedMotion) {
+      floorWaterRippleTimer = 2.2;
+      floorWaterSplashTimer = 1.75;
+      sparkleFxTimer = Math.max(sparkleFxTimer, 1.85);
+    }
+  };
+
+  const applyCageStyleVisuals = (style: BirdCageStyleId) => {
+    activeCageStyle = sanitizeBirdCageStyle(style);
+    victorianFiligreeGroup.visible = activeCageStyle === 'brass-victorian';
+    conservatoryArchGroup.visible = activeCageStyle === 'porcelain-conservatory';
+    walnutPavilionGroup.visible = activeCageStyle === 'walnut-pavilion';
+
+    if (activeCageStyle === 'porcelain-conservatory') {
+      agedBronzeMat.color.setHex(0xbcc6ba);
+      agedBronzeMat.metalness = 0.34;
+      agedBronzeMat.roughness = 0.34;
+      bronzeAccentMat.color.setHex(0xc9ae74);
+      bronzeAccentMat.metalness = 0.72;
+      bronzeAccentMat.roughness = 0.28;
+      ringAccentMat.color.setHex(0xdcc180);
+      walnutMat.map = null;
+      walnutMat.color.setHex(0xe5ded0);
+      walnutMat.roughness = 0.24;
+      walnutMat.metalness = 0.04;
+      walnutMat.needsUpdate = true;
+      darkTrayInnerMat.color.setHex(0x889989);
+      darkTrayInnerMat.roughness = 0.48;
+      cupBodyMat.color.setHex(0xebe4d6);
+      cupBodyMat.metalness = 0.06;
+      cupBodyMat.roughness = 0.22;
+      bellMat.color.setHex(0xe2c886);
+      perchWoodMat.color.setHex(0xf1e7d6);
+    } else if (activeCageStyle === 'walnut-pavilion') {
+      agedBronzeMat.color.setHex(0x7c4e32);
+      agedBronzeMat.metalness = 0.82;
+      agedBronzeMat.roughness = 0.34;
+      bronzeAccentMat.color.setHex(0xae7245);
+      bronzeAccentMat.metalness = 0.84;
+      bronzeAccentMat.roughness = 0.28;
+      ringAccentMat.color.setHex(0xcf8e56);
+      walnutMat.map = walnutMap;
+      walnutMat.color.setHex(0xe8ccb2);
+      walnutMat.roughness = 0.46;
+      walnutMat.metalness = 0.05;
+      walnutMat.needsUpdate = true;
+      darkTrayInnerMat.color.setHex(0x2a180f);
+      darkTrayInnerMat.roughness = 0.78;
+      cupBodyMat.color.setHex(0xa86b42);
+      cupBodyMat.metalness = 0.82;
+      cupBodyMat.roughness = 0.28;
+      bellMat.color.setHex(0xd99559);
+      perchWoodMat.color.setHex(0xd8bd9e);
+    } else {
+      // Classic Brass Victorian
+      agedBronzeMat.color.setHex(0x453526);
+      agedBronzeMat.metalness = 0.76;
+      agedBronzeMat.roughness = 0.44;
+      bronzeAccentMat.color.setHex(0x6f5638);
+      bronzeAccentMat.metalness = 0.8;
+      bronzeAccentMat.roughness = 0.34;
+      ringAccentMat.color.setHex(0x997848);
+      walnutMat.map = walnutMap;
+      walnutMat.color.setHex(0xffffff);
+      walnutMat.roughness = 0.54;
+      walnutMat.metalness = 0.04;
+      walnutMat.needsUpdate = true;
+      darkTrayInnerMat.color.setHex(0x261810);
+      darkTrayInnerMat.roughness = 0.85;
+      cupBodyMat.color.setHex(0x6f5638);
+      cupBodyMat.metalness = 0.78;
+      cupBodyMat.roughness = 0.34;
+      bellMat.color.setHex(0xcfa452);
+      perchWoodMat.color.setHex(0xffffff);
+    }
+  };
+  applyCageStyleVisuals(activeCageStyle);
 
   const applyCoverVisuals = () => {
     const p = Math.max(0, Math.min(1, coverProgress));
-    // Smoothly swing ajar bronze door flush shut ahead of the velvet cloth (+ live hinge nudge offset when uncovered)
-    const doorCloseT = Math.min(1, p * 2.4);
-    const smoothDoor = doorCloseT * doorCloseT * (3 - 2 * doorCloseT);
-    doorPivot.rotation.y = (doorOpenAngle + doorSwingOffset * (1 - smoothDoor)) * (1 - smoothDoor);
+    // Smoothly swing hinged cage door between open/closed state, and flush-closed whenever night cover drapes over it
+    const doorCloseByCover = Math.min(1, p * 2.4);
+    const coverSmooth = doorCloseByCover * doorCloseByCover * (3 - 2 * doorCloseByCover);
+    const effectiveDoorOpen = Math.max(0, Math.min(1, doorOpenProgress)) * (1 - coverSmooth);
+    const smoothDoor = effectiveDoorOpen * effectiveDoorOpen * (3 - 2 * effectiveDoorOpen);
+    doorPivot.rotation.y = doorOpenAngle * smoothDoor + doorSwingOffset * (1 - coverSmooth);
 
     if (p <= 0.004) {
       coverGroup.visible = false;
@@ -1639,8 +2431,13 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
   const applyPose = () => {
     const pose = evaluateWindowBirdPose(idleState, reducedMotion, covered);
     const flight = evaluateCageFlightPose(flightState, reducedMotion, covered);
+    const actPose = evaluateFeatherActivationPose(featherActivation, reducedMotion, covered);
     const active = speciesMap[activeSpecies];
     const vocalPulse = reducedMotion || covered || flight.isAirborne ? 0 : singingIntensity;
+    const calmLullabySway =
+      lullabyMode && !covered && !reducedMotion && !flight.isAirborne
+        ? Math.sin(furElapsedSec * 1.05) * 0.036
+        : 0;
     const skel = evaluateAvianSkeletalPose(
       skeletonAnim,
       directPetState,
@@ -1719,7 +2516,7 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
     active.bodyPivot.rotation.set(
       totalTorsoPitch,
       skel.spineYaw * perchWeight,
-      skel.spineRoll * perchWeight + flight.flightBodyRoll,
+      (skel.spineRoll + actPose.bodySwayRoll + calmLullabySway) * perchWeight + flight.flightBodyRoll,
     );
 
     // 3) Hardened 2-bone surface- & cage-state-adaptive avian leg IK + articulated multi-phalanx toes!
@@ -1763,9 +2560,14 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       flight.surfaceRadiusLocal,
     );
 
+    const bathRuffle =
+      floorWaterSplashTimer > 0 && !covered && !reducedMotion
+        ? Math.min(0.65, floorWaterSplashTimer * 0.48)
+        : 0;
+    const lullabyFluff = lullabyMode && !covered ? 0.18 : 0;
     const combinedFluff = flight.isAirborne
       ? 0.04
-      : Math.min(1, Math.max(pose.fluffAmount, skel.extraFluff));
+      : Math.min(1, Math.max(pose.fluffAmount, skel.extraFluff, actPose.fluffBoost, bathRuffle, lullabyFluff));
     const fluffBoost = combinedFluff * 0.065;
     const chestScale = pose.breatheScale * skel.chestBreath + fluffBoost * 0.48;
     active.bodyPivot.scale.set(
@@ -1820,13 +2622,13 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       1 + cheekFlare * 0.1,
     );
 
-    // 6) Expressive 6-plume arched cockatiel crest (sweeps sleekly back in flight, fans wide & perks alertly!)
+    // 6) Expressive 6-plume arched cockatiel crest (sweeps sleekly back in flight, fans wide & perks on activation!)
     if (active.crestPivot) {
       const crestVal = flight.isAirborne
         ? -0.34
-        : pose.crestRaise + skel.crestRaise;
+        : pose.crestRaise + skel.crestRaise + actPose.crestFan;
       active.crestPivot.rotation.x = -crestVal * 0.56;
-      const fanSpread = Math.max(-0.2, Math.min(0.42, crestVal * 0.34));
+      const fanSpread = Math.max(-0.2, Math.min(0.48, crestVal * 0.36));
       for (let i = 0; i < active.crestFeathers.length; i++) {
         const norm = active.crestFeathers.length > 1
           ? i / (active.crestFeathers.length - 1) - 0.5
@@ -1835,22 +2637,27 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       }
     }
 
-    // 7) Articulated 3D fanned tail rudder (spreads wide during flight & braking flare!)
+    // 7) Articulated 3D fanned tail rudder (spreads wide during flight, braking flare & window activation sway!)
     active.tailPivot.rotation.set(
       active.tailRestRotX + pose.tailPitch * perchWeight + skel.tailPitch * perchWeight + flight.flightTailPitch,
-      skel.tailYaw * perchWeight,
+      (skel.tailYaw + actPose.tailSway + calmLullabySway * 0.8) * perchWeight,
       0,
     );
-    const tailSpreadMul = 1 + flight.tailSpread * 1.45;
+    const tailSpreadMul = 1 + Math.max(flight.tailSpread * 1.45, actPose.tailFan * 1.15);
     for (let i = 0; i < active.tailFeathers.length; i++) {
       active.tailFeathers[i].rotation.y = active.tailBaseYaws[i] * tailSpreadMul;
     }
 
-    // 8) Seamless 3-bone sculpted flapping wings + alula flare + swing counter-balance flutter!
+    // 8) Seamless 3-bone sculpted flapping wings + alula flare + silk-smooth activation unfurl & ripple sway!
+    const bathWingFlutter =
+      floorWaterSplashTimer > 0 && !covered && !reducedMotion
+        ? (0.14 + Math.abs(Math.sin(furElapsedSec * 19)) * 0.24) * Math.min(1, floorWaterSplashTimer * 0.85)
+        : 0;
     const alulaFlare = Math.max(
       skel.alulaFlare,
       flight.wingUnfold * 0.62,
       flight.swingBalanceWingFlutter * 0.9,
+      actPose.wingUnfurl * 0.9,
     );
     applySculptedWingPose(
       active.leftWing,
@@ -1860,9 +2667,12 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       flight.wingPronation,
       flight.wingElbowFold,
       flight.wingPrimaryFan,
-      pose.wingSpread + skel.leftWingSpread + flight.swingBalanceWingFlutter,
+      pose.wingSpread + skel.leftWingSpread + flight.swingBalanceWingFlutter + bathWingFlutter,
       skel.leftWingExtend,
       alulaFlare,
+      actPose.wingUnfurl,
+      actPose.wingSwayLeft,
+      actPose.featherTipRipple,
     );
     applySculptedWingPose(
       active.rightWing,
@@ -1872,16 +2682,24 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       flight.wingPronation,
       flight.wingElbowFold,
       flight.wingPrimaryFan,
-      pose.wingSpread + skel.rightWingSpread + flight.swingBalanceWingFlutter,
+      pose.wingSpread + skel.rightWingSpread + flight.swingBalanceWingFlutter + bathWingFlutter,
       skel.rightWingExtend,
       alulaFlare,
+      actPose.wingUnfurl,
+      actPose.wingSwayRight,
+      -actPose.featherTipRipple * 0.92,
     );
 
-    // 9) Recessed anatomical eyes: live micro-saccades + nictitating blink + smiling lower-lid squint + alert open!
-    const combinedBlink = flight.isAirborne ? 0 : Math.max(pose.blinkAmount, skel.extraBlink);
+    // 9) Recessed anatomical eyes: live micro-saccades + nictitating blink + smiling lower-lid squint + lullaby drowsy gaze!
+    const lullabyDrowsy = lullabyMode && !covered && !flight.isAirborne ? 0.34 : 0;
+    const combinedBlink = flight.isAirborne
+      ? 0
+      : Math.max(pose.blinkAmount, skel.extraBlink, lullabyDrowsy);
     const nictBlink = flight.isAirborne ? 0 : skel.nictitatingBlink;
-    const happySquint = flight.isAirborne ? 0 : skel.happyEyeSquint;
-    const alertOpen = flight.isAirborne ? 0.35 : skel.eyeAlertOpen;
+    const happySquint = flight.isAirborne
+      ? 0
+      : Math.max(skel.happyEyeSquint, lullabyMode && !covered ? 0.26 : 0);
+    const alertOpen = flight.isAirborne ? 0.35 : lullabyMode ? 0 : skel.eyeAlertOpen;
     applyAnatomicalEyePose(
       active.leftEye,
       combinedBlink,
@@ -1921,6 +2739,15 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       speciesMap[activeSpecies].group.visible = true;
       if (!covered) {
         triggerAvianInteractionExpression(skeletonAnim, 'species-hello', reducedMotion);
+        triggerFeatherActivation(featherActivation, 0.96, reducedMotion);
+      }
+      applyPose();
+    },
+    getCageStyle: () => activeCageStyle,
+    setCageStyle: (nextStyle: BirdCageStyleId) => {
+      applyCageStyleVisuals(nextStyle);
+      if (!covered) {
+        triggerFeatherActivation(featherActivation, 0.72, reducedMotion);
       }
       applyPose();
     },
@@ -1932,6 +2759,7 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
         endDirectPetStroke(directPetState);
       } else if (changed) {
         triggerAvianInteractionExpression(skeletonAnim, 'greet-uncover', reducedMotion);
+        triggerFeatherActivation(featherActivation, 1.05, reducedMotion);
       }
       if (changed) {
         ringClickPulse = 1.0;
@@ -1940,6 +2768,76 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
         coverProgress = covered ? 1 : 0;
         applyCoverVisuals();
       }
+      applyPose();
+    },
+    setLullabyMode: (enabled: boolean) => {
+      lullabyMode = Boolean(enabled);
+      applyPose();
+    },
+    triggerFeatherActivation: (intensity = 1.0) => {
+      if (covered) return;
+      triggerFeatherActivation(featherActivation, intensity, reducedMotion);
+      applyPose();
+    },
+    toggleCageDoor: () => {
+      if (covered) return doorOpen;
+      doorOpen = !doorOpen;
+      if (!reducedMotion) {
+        doorSwingVel += doorOpen ? -1.8 : 1.8;
+      } else {
+        doorOpenProgress = doorOpen ? 1 : 0;
+      }
+      if (doorOpen) {
+        triggerFeatherActivation(featherActivation, 0.82, reducedMotion);
+      }
+      triggerAvianInteractionExpression(skeletonAnim, 'zone-command', reducedMotion);
+      applyCoverVisuals();
+      applyPose();
+      return doorOpen;
+    },
+    isCageDoorOpen: () => doorOpen && !covered,
+    ringBell: () => {
+      if (covered) return;
+      if (!reducedMotion) {
+        bellVel = bellVel >= 0 ? Math.max(bellVel + 5.6, 6.2) : Math.min(bellVel - 5.6, -6.2);
+        sparkleFxTimer = Math.max(sparkleFxTimer, 1.45);
+      }
+      triggerAvianInteractionExpression(skeletonAnim, 'zone-command', reducedMotion);
+      triggerFeatherActivation(featherActivation, 0.78, reducedMotion);
+      commandBirdFlightTo(flightState, 'main-perch-right', covered, reducedMotion);
+      applyPose();
+    },
+    pushSwing: () => {
+      if (covered) return;
+      triggerAvianInteractionExpression(skeletonAnim, 'zone-command', reducedMotion);
+      if (flightState.phase === 'perched' && flightState.currentSpot === 'swing-perch') {
+        nudgeCageSwing(flightState, 1.45, reducedMotion);
+        triggerFeatherActivation(featherActivation, 0.72, reducedMotion);
+      } else {
+        commandBirdFlightTo(flightState, 'swing-perch', covered, reducedMotion);
+        nudgeCageSwing(flightState, 0.95, reducedMotion);
+      }
+      applyPose();
+    },
+    triggerTreat: () => {
+      if (covered) return;
+      if (!reducedMotion) {
+        milletVel += 5.4;
+        sparkleFxTimer = Math.max(sparkleFxTimer, 1.65);
+      }
+      triggerWindowBirdCareReaction(idleState, 'feed');
+      triggerAvianInteractionExpression(skeletonAnim, 'feed-excited', reducedMotion);
+      triggerFeatherActivation(featherActivation, 0.74, reducedMotion);
+      commandBirdFlightTo(flightState, 'main-perch-left', covered, reducedMotion);
+      applyPose();
+    },
+    triggerBath: () => {
+      if (covered) return;
+      triggerWindowBirdCareReaction(idleState, 'groom');
+      triggerAvianInteractionExpression(skeletonAnim, 'drink-refresh', reducedMotion);
+      triggerFeatherActivation(featherActivation, 0.94, reducedMotion);
+      commandBirdFlightTo(flightState, 'tray-floor-right', covered, reducedMotion);
+      triggerFloorWaterSplashFx();
       applyPose();
     },
     setHovered: (nextHovered: boolean) => {
@@ -2026,20 +2924,19 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
         triggerAvianInteractionExpression(skeletonAnim, 'pet-touch', reducedMotion);
       } else if (action === 'feed' && !covered) {
         triggerAvianInteractionExpression(skeletonAnim, 'feed-excited', reducedMotion);
-        // Fly directly down to the antique bronze seed cup rim to peck fresh seeds!
-        commandBirdFlightTo(flightState, 'seed-bowl', covered, reducedMotion);
+        triggerFeatherActivation(featherActivation, 0.88, reducedMotion);
+        // Scatter golden 3D seeds across the cage tray floor and fly down beside the floor feeder!
+        triggerFloorFeederScatterFx();
+        commandBirdFlightTo(flightState, 'tray-floor-left', covered, reducedMotion);
       } else if (action === 'groom' && !covered) {
         triggerAvianInteractionExpression(skeletonAnim, 'drink-refresh', reducedMotion);
-        // Fly directly down to the fresh water dish rim to dip beak and drink!
-        commandBirdFlightTo(flightState, 'water-bowl', covered, reducedMotion);
+        triggerFeatherActivation(featherActivation, 0.88, reducedMotion);
+        // Ripple & splash the sculpted floor water dish and descend beside it!
+        triggerFloorWaterSplashFx();
+        commandBirdFlightTo(flightState, 'tray-floor-right', covered, reducedMotion);
       }
-      if (!reducedMotion) {
+      if (!reducedMotion && action === 'pet') {
         sparkleFxTimer = 1.85;
-        if (action === 'feed') {
-          feedFxTimer = 1.4;
-        } else if (action === 'groom') {
-          rippleFxTimer = 1.5;
-        }
       }
       applyPose();
     },
@@ -2098,53 +2995,142 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
         return ok;
       }
 
-      if (zone === 'seed-bowl') {
+      if (zone === 'floor-feeder') {
         triggerWindowBirdCareReaction(idleState, 'feed');
         triggerAvianInteractionExpression(skeletonAnim, 'feed-excited', reducedMotion);
-        commandBirdFlightTo(flightState, 'seed-bowl', covered, reducedMotion);
-        if (!reducedMotion) {
-          feedFxTimer = 1.4;
-          sparkleFxTimer = Math.max(sparkleFxTimer, 1.5);
-        }
+        triggerFeatherActivation(featherActivation, 0.92, reducedMotion);
+        triggerFloorFeederScatterFx();
+        commandBirdFlightTo(flightState, 'tray-floor-left', covered, reducedMotion);
         applyPose();
         return true;
       }
 
-      if (zone === 'water-bowl') {
+      if (zone === 'floor-water') {
         triggerWindowBirdCareReaction(idleState, 'groom');
         triggerAvianInteractionExpression(skeletonAnim, 'drink-refresh', reducedMotion);
-        commandBirdFlightTo(flightState, 'water-bowl', covered, reducedMotion);
+        triggerFeatherActivation(featherActivation, 0.94, reducedMotion);
+        triggerFloorWaterSplashFx();
+        commandBirdFlightTo(flightState, 'tray-floor-right', covered, reducedMotion);
+        applyPose();
+        return true;
+      }
+
+      if (zone === 'bell') {
         if (!reducedMotion) {
-          rippleFxTimer = 1.5;
-          sparkleFxTimer = Math.max(sparkleFxTimer, 1.5);
+          bellVel = bellVel >= 0 ? Math.max(bellVel + 5.6, 6.2) : Math.min(bellVel - 5.6, -6.2);
+          sparkleFxTimer = Math.max(sparkleFxTimer, 1.45);
         }
+        triggerAvianInteractionExpression(skeletonAnim, 'zone-command', reducedMotion);
+        triggerFeatherActivation(featherActivation, 0.78, reducedMotion);
+        commandBirdFlightTo(flightState, 'main-perch-right', covered, reducedMotion);
+        applyPose();
+        return true;
+      }
+
+      if (zone === 'treat') {
+        if (!reducedMotion) {
+          milletVel += 5.4;
+          sparkleFxTimer = Math.max(sparkleFxTimer, 1.6);
+        }
+        triggerWindowBirdCareReaction(idleState, 'feed');
+        triggerAvianInteractionExpression(skeletonAnim, 'feed-excited', reducedMotion);
+        triggerFeatherActivation(featherActivation, 0.74, reducedMotion);
+        commandBirdFlightTo(flightState, 'main-perch-left', covered, reducedMotion);
         applyPose();
         return true;
       }
 
       if (zone === 'door') {
+        doorOpen = !doorOpen;
         triggerAvianInteractionExpression(skeletonAnim, 'zone-command', reducedMotion);
-        // Gently nudge the ajar hinged bronze cage door with damped spring bounce!
         if (!reducedMotion) {
-          doorSwingVel += 2.6;
+          doorSwingVel += doorOpen ? -1.8 : 1.8;
+        } else {
+          doorOpenProgress = doorOpen ? 1 : 0;
+        }
+        if (doorOpen) {
+          triggerFeatherActivation(featherActivation, 0.8, reducedMotion);
         }
         applyCoverVisuals();
+        applyPose();
         return true;
       }
       return false;
     },
     getFlightPhase: () => flightState.phase,
     getCurrentPerchSpot: () => flightState.currentSpot,
+    getFloorSeedScatterCount: () => floorSeedPool.burstCount,
+    getFloorDishWorldPositions: (feederOut: THREE.Vector3, waterOut: THREE.Vector3) => {
+      feederOut.set(floorFeederPos.x, floorFeederPos.y + 0.055, floorFeederPos.z);
+      root.localToWorld(feederOut);
+      waterOut.set(floorWaterPos.x, floorWaterPos.y + 0.035, floorWaterPos.z);
+      root.localToWorld(waterOut);
+    },
     update: (dt: number) => {
       const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
       if (!reducedMotion && safeDt > 0) {
         furElapsedSec += safeDt;
-        // Damped spring motion on the ajar bronze door when nudged
+        // Smooth door open/close animation + damped spring hinge bounce
+        const targetDoorOpen = doorOpen ? 1 : 0;
+        let doorDirty = false;
+        if (Math.abs(doorOpenProgress - targetDoorOpen) > 0.001) {
+          doorOpenProgress = THREE.MathUtils.damp(doorOpenProgress, targetDoorOpen, 7.2, Math.min(dt, 0.25));
+          if (Math.abs(doorOpenProgress - targetDoorOpen) < 0.003) {
+            doorOpenProgress = targetDoorOpen;
+          }
+          doorDirty = true;
+        }
         if (Math.abs(doorSwingOffset) > 0.0005 || Math.abs(doorSwingVel) > 0.001) {
           const dAccel = -28 * doorSwingOffset - 5.2 * doorSwingVel;
           doorSwingVel += dAccel * safeDt;
-          doorSwingOffset = Math.max(-0.55, Math.min(0.55, doorSwingOffset + doorSwingVel * safeDt));
+          doorSwingOffset = Math.max(-0.45, Math.min(0.45, doorSwingOffset + doorSwingVel * safeDt));
+          doorDirty = true;
+        }
+        if (doorDirty) {
           applyCoverVisuals();
+        }
+
+        // Hanging brass bell damped pendulum + secondary clapper swing
+        if (Math.abs(bellAngle) > 0.0005 || Math.abs(bellVel) > 0.001) {
+          const bAccel = -34 * bellAngle - 2.3 * bellVel;
+          bellVel += bAccel * safeDt;
+          bellAngle = Math.max(-0.62, Math.min(0.62, bellAngle + bellVel * safeDt));
+          bellPivot.rotation.z = bellAngle;
+          bellPivot.rotation.x = bellAngle * 0.22;
+          bellClapperPivot.rotation.z = -bellAngle * 0.85 - bellVel * 0.04;
+        } else {
+          bellPivot.rotation.z = 0;
+          bellPivot.rotation.x = 0;
+          bellClapperPivot.rotation.z = 0;
+        }
+
+        // Clipped millet treat sprig damped spring bounce
+        if (Math.abs(milletSway) > 0.0005 || Math.abs(milletVel) > 0.001) {
+          const mAccel = -26 * milletSway - 3.6 * milletVel;
+          milletVel += mAccel * safeDt;
+          milletSway = Math.max(-0.42, Math.min(0.42, milletSway + milletVel * safeDt));
+          milletPivot.rotation.z = milletSway;
+          milletPivot.rotation.x = milletSway * 0.35;
+        } else {
+          milletPivot.rotation.z = 0;
+          milletPivot.rotation.x = 0;
+        }
+
+        // Gentle spring wiggle on the sculpted floor seed feeder when clicked or refilled
+        if (Math.abs(floorFeederWiggle) > 0.0004 || Math.abs(floorFeederWiggleVel) > 0.001) {
+          const fAccel = -42 * floorFeederWiggle - 6.8 * floorFeederWiggleVel;
+          floorFeederWiggleVel += fAccel * safeDt;
+          floorFeederWiggle = Math.max(-0.14, Math.min(0.14, floorFeederWiggle + floorFeederWiggleVel * safeDt));
+          floorFeederGroup.rotation.z = floorFeederWiggle;
+          floorFeederGroup.rotation.x = floorFeederWiggle * 0.45;
+        } else {
+          floorFeederGroup.rotation.z = 0;
+          floorFeederGroup.rotation.x = 0;
+        }
+
+        // Step 3D bouncing/scattering floor seed grains on the bottom cage tray
+        if (stepFloorSeedScatter(floorSeedPool, safeDt, trayFloorY, floorTrayInnerRadius)) {
+          syncFloorScatterSeedMeshes();
         }
       }
       if (petMoteSpawnCooldown > 0) {
@@ -2153,8 +3139,11 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
 
       const pettingNow = directPetState.active || directPetState.bliss > 0.18;
 
-      // Step 3D cage flight & hanging swing pendulum physics
-      stepCageFlightState(flightState, safeDt, reducedMotion, covered, pettingNow);
+      // Step smooth feather-unfurling & gentle swaying activation curve
+      stepFeatherActivation(featherActivation, safeDt, reducedMotion, covered);
+
+      // Step 3D cage flight & hanging swing pendulum physics (calmly inhibit spontaneous hops during evening lullaby)
+      stepCageFlightState(flightState, safeDt, reducedMotion, covered, pettingNow || lullabyMode);
       const liveFlightPose = evaluateCageFlightPose(flightState, reducedMotion, covered);
 
       // Shortest-angle smooth yaw steering across perch changes & curved 3D flight arcs
@@ -2165,17 +3154,17 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
         ? liveFlightPose.facingYaw
         : smoothFacingYaw + yawDelta * (1 - Math.exp(-9.5 * safeDt));
 
-      // Pause autonomous idle hop while stroked or actively flying between perches
+      // Pause autonomous idle hop while stroked, actively flying, or resting peacefully in lullaby mode
       if (!directPetState.active && flightState.phase === 'perched') {
-        stepWindowBirdIdleState(idleState, dt, reducedMotion, covered);
+        stepWindowBirdIdleState(idleState, lullabyMode ? dt * 0.45 : dt, reducedMotion, covered);
       }
       stepDirectPettingState(directPetState, dt, reducedMotion, covered);
       stepAvianSkeletonAnim(
         skeletonAnim,
-        dt,
+        lullabyMode ? dt * 0.65 : dt,
         reducedMotion,
         covered,
-        pettingNow || flightState.phase !== 'perched',
+        pettingNow || flightState.phase !== 'perched' || lullabyMode,
       );
       applyPose();
 
@@ -2238,43 +3227,55 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       const ringScale = 1 + ringHoverGlow * 0.09;
       topRingGroup.scale.setScalar(ringScale);
 
-      // Update falling golden seed pellets when feeding
-      if (feedFxTimer > 0) {
-        feedFxTimer = Math.max(0, feedFxTimer - safeDt);
-        const elapsed = 1.4 - feedFxTimer;
-        for (const p of fallingSeeds) {
-          const localT = elapsed - p.delay;
-          if (localT > 0 && localT < 0.65) {
-            const u = localT / 0.65;
-            p.mesh.visible = true;
-            p.mesh.position.set(
-              seedCupPos.x + p.offsetX * (1 - u * 0.35),
-              p.startY - u * u * 0.42 * p.speed,
-              seedCupPos.z + p.offsetZ * (1 - u * 0.35),
-            );
-            p.mesh.rotation.x += safeDt * 6;
-          } else {
-            p.mesh.visible = false;
-          }
+      // Update concentric expanding ripple rings on the floor water saucer
+      if (floorWaterRippleTimer > 0 && !covered) {
+        floorWaterRippleTimer = Math.max(0, floorWaterRippleTimer - safeDt);
+        const elapsed = 2.2 - floorWaterRippleTimer;
+        const fadeOut = Math.min(1, floorWaterRippleTimer * 1.6);
+        for (const ring of floorWaterRipples) {
+          const cycle = (elapsed * 1.28 + ring.phaseOffset) % 1;
+          ring.mesh.visible = true;
+          const s = 0.34 + cycle * 2.75;
+          ring.mesh.scale.set(s, s, 1);
+          ring.mat.opacity = Math.sin(cycle * Math.PI) * 0.78 * fadeOut;
         }
+        floorWaterGlint.scale.setScalar(1.0 + Math.sin(elapsed * 11) * 0.16);
       } else {
-        for (const p of fallingSeeds) {
-          p.mesh.visible = false;
+        for (const ring of floorWaterRipples) {
+          ring.mesh.visible = false;
+          ring.mat.opacity = 0;
+        }
+        if (!reducedMotion && !covered) {
+          floorWaterGlint.scale.setScalar(1.0 + Math.sin(furElapsedSec * 2.4) * 0.07);
         }
       }
 
-      // Update expanding water ripple ring when refreshing water/grooming
-      if (rippleFxTimer > 0) {
-        rippleFxTimer = Math.max(0, rippleFxTimer - safeDt);
-        const elapsed = 1.5 - rippleFxTimer;
-        const cycle = (elapsed * 1.45) % 1;
-        waterRipple.visible = true;
-        const s = 0.45 + cycle * 1.65;
-        waterRipple.scale.set(s, s, 1);
-        waterRippleMat.opacity = (1 - cycle) * 0.72 * Math.min(1, rippleFxTimer * 2);
+      // Update sparkling splash droplets arcing out of the floor water dish
+      if (floorWaterSplashTimer > 0 && !covered && !reducedMotion) {
+        floorWaterSplashTimer = Math.max(0, floorWaterSplashTimer - safeDt);
+        const elapsed = 1.75 - floorWaterSplashTimer;
+        for (const d of floorWaterDroplets) {
+          const localT = (elapsed - d.delay) % 0.68;
+          if (elapsed >= d.delay && localT > 0 && localT < 0.58) {
+            const u = localT / 0.58;
+            d.mesh.visible = true;
+            d.mesh.position.set(
+              floorWaterPos.x + d.vx * localT,
+              floorWaterPos.y + 0.036 + d.vy * localT - 0.5 * 1.25 * localT * localT,
+              floorWaterPos.z + d.vz * localT,
+            );
+            const dropFade = Math.sin(u * Math.PI) * Math.min(1, floorWaterSplashTimer * 2.2);
+            d.mesh.scale.setScalar(0.55 + dropFade * 0.72);
+            d.mat.opacity = 0.88 * dropFade;
+          } else {
+            d.mesh.visible = false;
+          }
+        }
       } else {
-        waterRipple.visible = false;
-        waterRippleMat.opacity = 0;
+        for (const d of floorWaterDroplets) {
+          d.mesh.visible = false;
+          d.mat.opacity = 0;
+        }
       }
 
       // Update gentle rising golden care sparkles around the bird

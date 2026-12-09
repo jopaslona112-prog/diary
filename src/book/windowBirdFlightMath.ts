@@ -5,10 +5,9 @@
  *
  * All coordinates are expressed in cage-root local space (`WINDOW_BIRD_PLACEMENT`):
  * - Main lower wooden perch: y = 1.94 (dowel top, radius 0.020), z = -0.02
- * - Upper hanging wooden swing: pivot at (0, 2.94, -0.14), bar top at y = 2.416 (radius 0.016)
- * - Right antique-bronze seed cup inner rim: (0.321, 1.701, 0.087) (torus tube radius 0.009)
- * - Left antique-bronze water dish inner rim: (-0.309, 1.701, 0.099) (torus tube radius 0.009)
- * - Flat oiled-walnut cage tray floor: y = 1.484 (trayTopY - 0.036)
+ * - Upper hanging wooden swing: pivot at (0, 2.94, -0.08), bar top at y = 2.436 (radius 0.016)
+ * - Flat oiled-walnut/porcelain cage tray floor: y = 1.484 (trayTopY - 0.036)
+ *   with interactive floor feeder at (-0.16, 1.484, 0.21) and floor water saucer at (0.15, 1.484, 0.22)
  */
 
 import { WINDOW_BIRD_PLACEMENT } from './windowBirdMath';
@@ -19,8 +18,6 @@ export type CagePerchSpotId =
   | 'main-perch-left'
   | 'main-perch-right'
   | 'swing-perch'
-  | 'seed-bowl'
-  | 'water-bowl'
   | 'tray-floor-left'
   | 'tray-floor-center'
   | 'tray-floor-right';
@@ -43,9 +40,10 @@ export interface CagePerchSpotSpec {
 }
 
 export const CAGE_SWING_PIVOT_Y = 2.94;
-export const CAGE_SWING_PIVOT_Z = -0.14;
-export const CAGE_SWING_ROPE_LEN = 0.54;
-export const CAGE_SWING_BAR_Y = CAGE_SWING_PIVOT_Y - CAGE_SWING_ROPE_LEN; // 2.40
+export const CAGE_SWING_PIVOT_Z = -0.08;
+export const CAGE_SWING_ROPE_LEN = 0.52;
+export const CAGE_SWING_BAR_Y = CAGE_SWING_PIVOT_Y - CAGE_SWING_ROPE_LEN; // 2.42
+export const CAGE_SWING_MAX_ANGLE = 0.28; // Keeps bird tail & wings cleanly inside dome bars across full swing arc
 export const CAGE_TRAY_FLOOR_Y = 1.484; // Matches trayTopY (1.52) - 0.036 in windowBirdRig
 export const CAGE_FLIGHT_SAFE_RADIUS = 0.37;
 export const CAGE_FLIGHT_MIN_Y = CAGE_TRAY_FLOOR_Y;
@@ -96,50 +94,32 @@ export const CAGE_PERCH_SPOTS: Record<CagePerchSpotId, CagePerchSpotSpec> = {
     z: CAGE_SWING_PIVOT_Z,
     facingYaw: 0.08,
   },
-  'seed-bowl': {
-    id: 'seed-bowl',
-    kind: 'bowl',
-    bowlAction: 'eat',
-    x: 0.321,
-    y: 1.701,
-    z: 0.087,
-    facingYaw: 1.32, // Faces +X right into the golden seed mound
-  },
-  'water-bowl': {
-    id: 'water-bowl',
-    kind: 'bowl',
-    bowlAction: 'drink',
-    x: -0.309,
-    y: 1.701,
-    z: 0.099,
-    facingYaw: -1.32, // Faces -X right into the fresh water dish
-  },
   'tray-floor-left': {
     id: 'tray-floor-left',
     kind: 'floor',
-    bowlAction: 'forage',
-    x: -0.17,
+    bowlAction: 'eat',
+    x: -0.12,
     y: CAGE_TRAY_FLOOR_Y,
-    z: 0.18,
-    facingYaw: 0.52,
+    z: -0.04,
+    facingYaw: -0.16, // Stands cleanly behind the sculpted floor seed feeder at (-0.16, 0.21) with zero dish overlap
   },
   'tray-floor-center': {
     id: 'tray-floor-center',
     kind: 'floor',
     bowlAction: 'forage',
-    x: 0.02,
+    x: 0.0,
     y: CAGE_TRAY_FLOOR_Y,
-    z: 0.21,
-    facingYaw: 0.12,
+    z: -0.1,
+    facingYaw: 0.04, // Stands cleanly behind & between both floor dishes
   },
   'tray-floor-right': {
     id: 'tray-floor-right',
     kind: 'floor',
-    bowlAction: 'forage',
-    x: 0.18,
+    bowlAction: 'drink',
+    x: 0.12,
     y: CAGE_TRAY_FLOOR_Y,
-    z: 0.16,
-    facingYaw: -0.46,
+    z: -0.04,
+    facingYaw: 0.12, // Stands cleanly behind the sculpted floor water saucer at (0.15, 0.22) with zero dish overlap
   },
 };
 
@@ -329,9 +309,9 @@ export function createCageFlightState(seed = 20261105): CageFlightState {
 /**
  * Gives the hanging wooden swing a gentle physical push (e.g. when user clicks the swing while bird sits on it).
  */
-export function nudgeCageSwing(state: CageFlightState, impulse = 1.15, reducedMotion = false): void {
+export function nudgeCageSwing(state: CageFlightState, impulse = 0.95, reducedMotion = false): void {
   if (reducedMotion) return;
-  state.swingVel = Math.max(-2.4, Math.min(2.4, state.swingVel + impulse));
+  state.swingVel = Math.max(-1.65, Math.min(1.65, state.swingVel + impulse));
 }
 
 /**
@@ -435,9 +415,7 @@ export function triggerScenicCageFlight(
   if (current !== 'main-perch-left') candidates.push('main-perch-left');
   if (current !== 'main-perch-right') candidates.push('main-perch-right');
   if (current !== 'main-perch-center') candidates.push('main-perch-center');
-  if (current !== 'seed-bowl') candidates.push('seed-bowl');
-  if (current !== 'water-bowl') candidates.push('water-bowl');
-  // Include flat cage floor foraging spots so the bird naturally hops down & walks on flat feet!
+  // Include flat cage floor feeder, water saucer & foraging spots so the bird naturally descends on flat feet!
   if (current !== 'tray-floor-center') candidates.push('tray-floor-center');
   if (current !== 'tray-floor-left') candidates.push('tray-floor-left');
   if (current !== 'tray-floor-right') candidates.push('tray-floor-right');
@@ -461,14 +439,17 @@ export function stepCageFlightState(
   if (!Number.isFinite(dt) || dt <= 0) return;
   const safeDt = Math.min(dt, 0.12);
 
-  // Damped physical pendulum for the hanging wooden swing
+  // Damped physical pendulum for the hanging wooden swing (clamped cleanly inside dome clearance envelope)
   if (reducedMotion) {
     state.swingAngle = 0;
     state.swingVel = 0;
   } else {
-    const accel = -18.2 * Math.sin(state.swingAngle) - 1.85 * state.swingVel;
+    const accel = -18.2 * Math.sin(state.swingAngle) - 2.05 * state.swingVel;
     state.swingVel += accel * safeDt;
-    state.swingAngle = Math.max(-0.42, Math.min(0.42, state.swingAngle + state.swingVel * safeDt));
+    state.swingAngle = Math.max(
+      -CAGE_SWING_MAX_ANGLE,
+      Math.min(CAGE_SWING_MAX_ANGLE, state.swingAngle + state.swingVel * safeDt),
+    );
   }
 
   if (covered) {
@@ -537,7 +518,7 @@ export function stepCageFlightState(
   if (state.phase === 'takeoff-crouch') {
     if (state.phaseElapsed >= state.phaseDuration) {
       if (state.currentSpot === 'swing-perch') {
-        state.swingVel -= 1.05;
+        state.swingVel -= 0.75;
       }
       const dist = Math.hypot(
         state.endPos[0] - state.startPos[0],
@@ -580,7 +561,7 @@ export function stepCageFlightState(
       state.flatFootBlend = isFloorSpot(state.currentSpot) ? 1 : 0;
 
       if (state.currentSpot === 'swing-perch') {
-        state.swingVel += 1.35;
+        state.swingVel += 0.95;
       }
 
       const spotKind = CAGE_PERCH_SPOTS[state.currentSpot].kind;

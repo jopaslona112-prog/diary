@@ -2,19 +2,26 @@ import { clampAudioVolume, computePerceptualAudioGain } from './paperAudioMath';
 import { computeSpatialStereoPan, type Vec3Tuple } from './troySpatialAudioMath';
 import { WINDOW_BIRD_PLACEMENT, type WindowBirdSpeciesId } from './windowBirdMath';
 
-export type WinterGardenBirdAudioState = 'active' | 'silent';
+export type WinterGardenBirdAudioState = 'active' | 'lullaby' | 'silent';
 
 export const WINDOW_BIRD_AUDIO_STORAGE_KEY = 'diary-window-bird-audio-enabled-v1';
+export const WINDOW_BIRD_LULLABY_STORAGE_KEY = 'diary-window-bird-lullaby-v1';
 
 export const WINTER_GARDEN_BIRD_AUDIO_CONFIG = {
   fadeInTimeSec: 0.95,
   fadeOutTimeSec: 0.55,
+  lullabyBirdFadeOutTimeSec: 2.15,
+  lullabyFadeInTimeSec: 1.45,
+  lullabyFadeOutTimeSec: 1.05,
   baseMasterLevel: 0.68,
+  lullabyBaseLevel: 0.52,
+  nightGardenBaseLevel: 0.36,
   livingMusicDuckFactor: 0.4,
   windowRightPresence: 1.35,
   winterGardenPresence: 1.22,
   roomAmbientPresence: 0.92,
   airBedDurationSec: 3.5,
+  nightBedDurationSec: 4.5,
   minActiveGainForPhrases: 0.012,
 } as const;
 
@@ -29,6 +36,7 @@ export interface WinterGardenBirdTargetInput {
   audioEnabled: boolean;
   birdSongEnabled: boolean;
   cageCovered?: boolean;
+  lullabyEnabled?: boolean;
   masterVolume: number;
   pageAlive: boolean;
   cameraPreset: string;
@@ -38,8 +46,12 @@ export interface WinterGardenBirdTargetInput {
 
 export interface WinterGardenBirdTarget {
   active: boolean;
+  lullabyActive: boolean;
   state: WinterGardenBirdAudioState;
   targetGain: number;
+  lullabyTargetGain: number;
+  nightGardenTargetGain: number;
+  birdFadeOutTimeSec: number;
   pan: number;
   lowpassHz: number;
   airBedGain: number;
@@ -105,18 +117,47 @@ export function saveWindowBirdAudioEnabled(enabled: boolean): void {
   }
 }
 
+export function loadWindowBirdLullabyEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.localStorage.getItem(WINDOW_BIRD_LULLABY_STORAGE_KEY);
+    return raw === '1' || raw === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveWindowBirdLullabyEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WINDOW_BIRD_LULLABY_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
+}
+
 /**
- * Evaluates target ambient birdsong level, gentle 3D stereo pan toward the window cage,
- * and acoustic brightness across room views (window-right, winter desk garden, and studio).
+ * Evaluates target ambient birdsong level, evening lullaby + nocturnal winter garden soundscape levels,
+ * gentle 3D stereo pan toward the window cage, and acoustic brightness across room views.
+ * When `lullabyEnabled` is active, daytime birdsong gently fades out to silence while the soothing
+ * evening lullaby music and nocturnal winter garden ambiance crossfade in.
  */
 export function evaluateWinterGardenBirdTarget(
   input: WinterGardenBirdTargetInput,
 ): WinterGardenBirdTarget {
   const vol = clampAudioVolume(input.masterVolume);
   const perceptualGain = computePerceptualAudioGain(vol, input.audioEnabled);
+  const lullabyRequested = Boolean(input.lullabyEnabled);
+  const lullabyActive =
+    !input.snowGlobeOpen &&
+    input.audioEnabled &&
+    lullabyRequested &&
+    perceptualGain > 0.0005;
+
   const active =
     !input.snowGlobeOpen &&
     !input.cageCovered &&
+    !lullabyRequested &&
     input.audioEnabled &&
     input.birdSongEnabled &&
     perceptualGain > 0.0005;
@@ -128,7 +169,7 @@ export function evaluateWinterGardenBirdTarget(
   let lowpassHz = 5600;
   let airBedGain = 0.024;
 
-  if (input.cameraPreset === 'window-right') {
+  if (input.cameraPreset === 'window-right' || input.cameraPreset === 'bird') {
     presence = WINTER_GARDEN_BIRD_AUDIO_CONFIG.windowRightPresence;
     lowpassHz = 8400;
     airBedGain = 0.036;
@@ -143,23 +184,47 @@ export function evaluateWinterGardenBirdTarget(
     ? WINTER_GARDEN_BIRD_AUDIO_CONFIG.baseMasterLevel * perceptualGain * presence * musicDuck
     : 0;
 
+  const lullabyPresence =
+    input.cameraPreset === 'bird' || input.cameraPreset === 'window-right' ? 1.12 : 0.94;
+  const lullabyTargetGain = lullabyActive
+    ? WINTER_GARDEN_BIRD_AUDIO_CONFIG.lullabyBaseLevel * perceptualGain * lullabyPresence * musicDuck
+    : 0;
+  const nightGardenTargetGain = lullabyActive
+    ? WINTER_GARDEN_BIRD_AUDIO_CONFIG.nightGardenBaseLevel * perceptualGain * lullabyPresence
+    : 0;
+
+  const state: WinterGardenBirdAudioState = lullabyActive
+    ? 'lullaby'
+    : active
+      ? 'active'
+      : 'silent';
+
   return {
     active,
-    state: active ? 'active' : 'silent',
+    lullabyActive,
+    state,
     targetGain,
+    lullabyTargetGain,
+    nightGardenTargetGain,
+    birdFadeOutTimeSec: lullabyRequested
+      ? WINTER_GARDEN_BIRD_AUDIO_CONFIG.lullabyBirdFadeOutTimeSec
+      : WINTER_GARDEN_BIRD_AUDIO_CONFIG.fadeOutTimeSec,
     pan,
-    lowpassHz,
+    lowpassHz: lullabyActive ? Math.min(lowpassHz, 4800) : lowpassHz,
     airBedGain: active ? airBedGain : 0,
   };
 }
 
 /**
  * Smoothly ramps current ambient gain toward targetGain without audio clicks.
+ * Accepts optional custom fade-in / fade-out time constants (used for gentle evening birdsong fade-out).
  */
 export function stepWinterGardenBirdGain(
   currentGain: number,
   targetGain: number,
   dt: number,
+  fadeInSec: number = WINTER_GARDEN_BIRD_AUDIO_CONFIG.fadeInTimeSec,
+  fadeOutSec: number = WINTER_GARDEN_BIRD_AUDIO_CONFIG.fadeOutTimeSec,
 ): number {
   const safeCurrent = Number.isFinite(currentGain) ? Math.max(0, currentGain) : 0;
   const safeTarget = Number.isFinite(targetGain) ? Math.max(0, targetGain) : 0;
@@ -168,8 +233,8 @@ export function stepWinterGardenBirdGain(
 
   const tau =
     safeTarget >= safeCurrent
-      ? WINTER_GARDEN_BIRD_AUDIO_CONFIG.fadeInTimeSec * 0.36
-      : WINTER_GARDEN_BIRD_AUDIO_CONFIG.fadeOutTimeSec * 0.32;
+      ? Math.max(0.15, fadeInSec) * 0.36
+      : Math.max(0.15, fadeOutSec) * 0.32;
   const alpha = 1 - Math.exp(-safeDt / Math.max(0.05, tau));
   const next = safeCurrent + (safeTarget - safeCurrent) * alpha;
 
@@ -482,3 +547,298 @@ export function generateConservatoryAirSamples(
   }
   return out;
 }
+
+// =========================================================================
+// EVENING LULLABY MUSIC & NOCTURNAL WINTER GARDEN SOUNDSCAPE MATH
+// =========================================================================
+
+export interface EveningLullabyStepSpec {
+  readonly stepIndex: number;
+  readonly stepDurationSec: number;
+  /** Warm celesta / music-box melody note (Hz), or null on breathing rest beats */
+  readonly melodyHz: number | null;
+  readonly melodyGain: number;
+  /** Gentle harp arpeggio accompaniment note (Hz) */
+  readonly harpHz: number;
+  readonly harpGain: number;
+  /** Soft sustained warm night pad root chord notes (Hz) on bar downbeats */
+  readonly padChordHz: readonly number[] | null;
+  readonly pan: number;
+}
+
+// Gentle 3/4 evening waltz-lullaby in F major / D minor (8 bars x 3 beats = 24 steps)
+// Warm, hushed celesta melody + delicate harp arpeggios + luminous glasshouse pads
+const LULLABY_MELODY_HZ: ReadonlyArray<number | null> = [
+  // Bar 1 (Fmaj7): A4 - C5 - F5
+  440.0, 523.25, 698.46,
+  // Bar 2 (Dm9): E5 - D5 - (rest)
+  659.25, 587.33, null,
+  // Bar 3 (Bbmaj7): D5 - F5 - A5
+  587.33, 698.46, 880.0,
+  // Bar 4 (C6/9): G5 - E5 - C5
+  783.99, 659.25, 523.25,
+  // Bar 5 (Dm7): F5 - E5 - D5
+  698.46, 659.25, 587.33,
+  // Bar 6 (Am7): E5 - C5 - (rest)
+  659.25, 523.25, null,
+  // Bar 7 (Gm7 -> C9): D5 - C5 - Bb4
+  587.33, 523.25, 466.16,
+  // Bar 8 (Fmaj7): A4 - (rest) - (rest)
+  440.0, null, null,
+];
+
+const LULLABY_HARP_HZ: readonly number[] = [
+  // Bar 1 (F)
+  174.61, 261.63, 349.23,
+  // Bar 2 (Dm)
+  146.83, 220.0, 329.63,
+  // Bar 3 (Bb)
+  116.54, 233.08, 349.23,
+  // Bar 4 (C)
+  130.81, 261.63, 392.0,
+  // Bar 5 (Dm)
+  146.83, 220.0, 349.23,
+  // Bar 6 (Am)
+  110.0, 220.0, 329.63,
+  // Bar 7 (Gm -> C)
+  196.0, 293.66, 261.63,
+  // Bar 8 (F)
+  174.61, 261.63, 329.63,
+];
+
+const LULLABY_PAD_BARS: ReadonlyArray<readonly number[]> = [
+  [174.61, 261.63, 329.63], // Fmaj7
+  [146.83, 220.0, 329.63],  // Dm9
+  [116.54, 233.08, 349.23], // Bbmaj7
+  [130.81, 261.63, 392.0],  // C
+  [146.83, 220.0, 349.23],  // Dm7
+  [110.0, 220.0, 329.63],   // Am7
+  [196.0, 293.66, 349.23],  // Gm7
+  [174.61, 220.0, 329.63],  // Fmaj7
+];
+
+export function buildEveningLullabyStep(stepIndex: number): EveningLullabyStepSpec {
+  const totalSteps = LULLABY_MELODY_HZ.length;
+  const idx = ((Math.floor(stepIndex) % totalSteps) + totalSteps) % totalSteps;
+  const barIdx = Math.floor(idx / 3);
+  const beatInBar = idx % 3;
+
+  return {
+    stepIndex: idx,
+    stepDurationSec: 0.56, // Unhurried serene 3/4 lullaby tempo (~107 eighth / ~36 bars/min)
+    melodyHz: LULLABY_MELODY_HZ[idx],
+    melodyGain: beatInBar === 0 ? 0.165 : 0.13,
+    harpHz: LULLABY_HARP_HZ[idx],
+    harpGain: beatInBar === 0 ? 0.12 : 0.085,
+    padChordHz: beatInBar === 0 ? LULLABY_PAD_BARS[barIdx] : null,
+    pan: Math.sin(idx * 0.48) * 0.24,
+  };
+}
+
+export interface NocturnalGardenAccentSpec {
+  readonly kind: 'frost-chime' | 'distant-owl';
+  readonly notesHz: readonly number[];
+  readonly durationSec: number;
+  readonly gain: number;
+  readonly pan: number;
+  readonly nextDelaySec: number;
+}
+
+/**
+ * Generates occasional hushed nocturnal winter garden accents (delicate crystalline frost-pane
+ * chimes or a soft, distant winter owl two-note coo outside the conservatory glass).
+ */
+export function buildNocturnalGardenAccent(eventIndex: number): NocturnalGardenAccentSpec {
+  const idx = Math.max(0, Math.floor(eventIndex));
+  const isOwl = idx % 3 === 1;
+  const pan = (((idx * 29 + 7) % 15) / 14 - 0.5) * 0.62;
+  const nextDelaySec = 7.2 + (((idx * 17 + 5) % 11) / 10) * 5.4;
+
+  if (isOwl) {
+    return {
+      kind: 'distant-owl',
+      notesHz: [392.0, 349.23],
+      durationSec: 1.55,
+      gain: 0.068,
+      pan: clamp(pan + 0.18, -0.65, 0.65),
+      nextDelaySec,
+    };
+  }
+
+  const chimeSets: ReadonlyArray<readonly number[]> = [
+    [1396.91, 1760.0, 2093.0],
+    [1567.98, 2093.0, 2637.02],
+    [1318.51, 1760.0, 2349.32],
+  ];
+  return {
+    kind: 'frost-chime',
+    notesHz: chimeSets[idx % chimeSets.length],
+    durationSec: 2.2,
+    gain: 0.042,
+    pan,
+    nextDelaySec,
+  };
+}
+
+/**
+ * Generates a seamless looping nocturnal winter garden soundscape buffer:
+ * hushed frosted night breeze breathing softly outside the conservatory panes +
+ * ultra-delicate crystalline ice-hush resonance with zero clicks or loop seams.
+ */
+export function generateNightWinterGardenSamples(
+  sampleRate: number,
+  durationSec: number = WINTER_GARDEN_BIRD_AUDIO_CONFIG.nightBedDurationSec,
+  seed = 0x3b84c219,
+): Float32Array {
+  const sr = Math.max(8000, Math.floor(sampleRate));
+  const len = Math.max(128, Math.floor(sr * Math.max(1.0, durationSec)));
+  const fadeLen = Math.min(Math.floor(len * 0.12), Math.floor(sr * 0.35));
+  const raw = new Float32Array(len + fadeLen);
+
+  let s = seed >>> 0;
+  let windLp = 0;
+  let subLp = 0;
+  let frostBp = 0;
+
+  for (let i = 0; i < raw.length; i++) {
+    s = nextLcg(s);
+    const white = (s / 4294967296) * 2 - 1;
+    const t = i / sr;
+
+    // Slow winter night breeze swell (0.22 Hz & 0.37 Hz breathing outside frosted glass)
+    const breezeEnv = 0.65 + 0.25 * Math.sin(t * Math.PI * 2 * 0.22) + 0.1 * Math.cos(t * Math.PI * 2 * 0.37);
+    windLp = windLp * 0.965 + white * 0.035;
+    subLp = subLp * 0.994 + windLp * 0.006;
+
+    // High frosty air shimmer (subtle crystalline snow hush)
+    frostBp = frostBp * 0.84 + (white - windLp) * 0.16;
+    const shimmer = frostBp * 0.08 * (0.6 + 0.4 * Math.sin(t * Math.PI * 2 * 0.44 + 1.1));
+
+    raw[i] = clamp((windLp * 0.55 + subLp * 1.35) * breezeEnv * 0.52 + shimmer, -0.82, 0.82);
+  }
+
+  const out = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = raw[i];
+  }
+  for (let i = 0; i < fadeLen; i++) {
+    const u = i / Math.max(1, fadeLen);
+    out[i] = out[i] * Math.sin(u * Math.PI * 0.5) + raw[len + i] * Math.cos(u * Math.PI * 0.5);
+  }
+  return out;
+}
+
+export type BirdJoyfulTrillKind = 'feeder' | 'water';
+
+/**
+ * Generates an unmistakable, effervescent, species-authentic joyful trill phrase
+ * triggered immediately when the user interacts with the cage floor seed feeder
+ * or floor water saucer.
+ *
+ * - `'feeder'` produces bright ascending staccato-cascading gratitude trills.
+ * - `'water'` produces bubbly, shimmering liquid-warble celebration trills.
+ */
+export function buildJoyfulBirdTrillPhrase(
+  species: WindowBirdSpeciesId,
+  kind: BirdJoyfulTrillKind,
+  trillIndex: number,
+): BirdSongPhraseSpec {
+  let s =
+    ((Math.max(0, Math.floor(trillIndex)) + 1) * 0x45d9f3b) ^
+    (kind === 'feeder' ? 0x19a4c3d1 : 0x52b8e7a5) ^
+    (species === 'robin' ? 0x2f1e : species === 'budgie' ? 0x7b3a : 0xd49c);
+  const rand = (): number => {
+    s = nextLcg(s);
+    return s / 4294967296;
+  };
+
+  const syllables: BirdSyllableSpec[] = [];
+  let cursor = 0;
+
+  if (species === 'robin') {
+    // European robin: liquid silver cascading trill — rapid bright notes arcing upward into a celebratory flourish
+    const count = kind === 'feeder' ? 8 : 7;
+    const baseHz = kind === 'feeder' ? 3150 + rand() * 240 : 3420 + rand() * 220;
+    const stepMul = kind === 'feeder' ? [1.0, 1.12, 1.24, 1.18, 1.33, 1.46, 1.38, 1.56] : [1.0, 1.18, 1.06, 1.28, 1.15, 1.42, 1.52];
+    for (let i = 0; i < count; i++) {
+      const m = stepMul[i % stepMul.length];
+      const dur = kind === 'feeder' ? 0.068 + (i === count - 1 ? 0.075 : rand() * 0.022) : 0.078 + (i === count - 1 ? 0.085 : rand() * 0.025);
+      const startHz = baseHz * m * (kind === 'water' ? 0.94 : 0.97);
+      const peakHz = baseHz * m * (kind === 'water' ? 1.18 : 1.12);
+      const endHz = baseHz * m * (i === count - 1 ? 1.06 : 0.99);
+      syllables.push({
+        offsetSec: cursor,
+        durationSec: dur,
+        startHz,
+        peakHz,
+        endHz,
+        vibratoHz: kind === 'water' ? 34 + rand() * 8 : 28 + rand() * 8,
+        vibratoDepthHz: kind === 'water' ? 115 + rand() * 40 : 78 + rand() * 32,
+        gain: (0.145 + (i / count) * 0.035) * (i === count - 1 ? 1.08 : 1.0),
+        attackRatio: 0.14,
+        harmonicMix: 0.22,
+      });
+      cursor += dur + (kind === 'feeder' ? 0.018 : 0.024);
+    }
+  } else if (species === 'budgie') {
+    // Budgerigar: bubbly rapid joyful chatter-trill with cheerful upward chirps
+    const count = kind === 'feeder' ? 10 : 9;
+    const baseHz = kind === 'feeder' ? 2750 + rand() * 260 : 2980 + rand() * 260;
+    for (let i = 0; i < count; i++) {
+      const alt = i % 2 === 0 ? 1.0 + i * 0.048 : 1.16 + i * 0.042;
+      const dur = i === count - 1 ? 0.115 : 0.052 + rand() * 0.018;
+      const startHz = baseHz * alt * 0.95;
+      const peakHz = baseHz * alt * (kind === 'water' ? 1.24 : 1.17);
+      const endHz = baseHz * alt * (i === count - 1 ? 1.14 : 1.02);
+      syllables.push({
+        offsetSec: cursor,
+        durationSec: dur,
+        startHz,
+        peakHz,
+        endHz,
+        vibratoHz: kind === 'water' ? 42 + rand() * 10 : 36 + rand() * 9,
+        vibratoDepthHz: kind === 'water' ? 140 + rand() * 45 : 105 + rand() * 38,
+        gain: 0.135 + (i % 3 === 0 ? 0.025 : 0.01),
+        attackRatio: 0.13,
+        harmonicMix: 0.26,
+      });
+      cursor += dur + 0.014;
+    }
+  } else {
+    // Cockatiel: pure sunny melodic whistle-trill ascending in joyful harmonic leaps
+    const count = kind === 'feeder' ? 6 : 6;
+    const baseHz = kind === 'feeder' ? 2120 + rand() * 160 : 2280 + rand() * 160;
+    const intervals = kind === 'feeder' ? [1.0, 1.122, 1.26, 1.335, 1.498, 1.68] : [1.0, 1.26, 1.122, 1.498, 1.335, 1.68];
+    for (let i = 0; i < count; i++) {
+      const m = intervals[i % intervals.length];
+      const dur = i === count - 1 ? 0.165 : 0.092 + rand() * 0.022;
+      const startHz = baseHz * m * 0.94;
+      const peakHz = baseHz * m * (kind === 'water' ? 1.15 : 1.1);
+      const endHz = baseHz * m * (i === count - 1 ? 1.08 : 1.01);
+      syllables.push({
+        offsetSec: cursor,
+        durationSec: dur,
+        startHz,
+        peakHz,
+        endHz,
+        vibratoHz: kind === 'water' ? 26 + rand() * 6 : 20 + rand() * 6,
+        vibratoDepthHz: kind === 'water' ? 88 + rand() * 28 : 58 + rand() * 24,
+        gain: 0.155 + (i === count - 1 ? 0.03 : 0.01),
+        attackRatio: 0.16,
+        harmonicMix: 0.14,
+      });
+      cursor += dur + 0.026;
+    }
+  }
+
+  return {
+    species,
+    motifIndex: Math.max(0, Math.floor(trillIndex)),
+    syllables,
+    totalDurationSec: Math.max(0.45, cursor),
+    panJitter: (kind === 'feeder' ? -0.07 : 0.07) + (rand() - 0.5) * 0.08,
+    reverbSend: kind === 'water' ? 0.24 : 0.19,
+  };
+}
+
+

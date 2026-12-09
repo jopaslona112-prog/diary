@@ -124,22 +124,30 @@ import {
 import { createWindowBirdRig, type CageInteractiveZone, type WindowBirdRig } from './windowBirdRig';
 import {
   getWindowBirdMoodSummary,
+  loadWindowBirdCageStyle,
   loadWindowBirdCareState,
   loadWindowBirdCovered,
   loadWindowBirdSpecies,
+  saveWindowBirdCageStyle,
   saveWindowBirdCovered,
   saveWindowBirdSpecies,
+  type BirdCageStyleId,
   type WindowBirdCareAction,
   type WindowBirdSpeciesId,
 } from './windowBirdMath';
 import { WinterGardenBirdAudio } from './winterGardenBirdAudio';
 import {
   loadWindowBirdAudioEnabled,
+  loadWindowBirdLullabyEnabled,
   saveWindowBirdAudioEnabled,
+  saveWindowBirdLullabyEnabled,
+  type BirdJoyfulTrillKind,
   type WinterGardenBirdAudioState,
 } from './winterGardenBirdAudioMath';
 
 export type {
+  BirdCageStyleId,
+  BirdJoyfulTrillKind,
   CinemaTrackVariant,
   DeskGardenState,
   GardenSlotIndex,
@@ -193,8 +201,15 @@ export interface BookSceneCallbacks {
   onWindowBirdClick?: () => void;
   onWindowBirdDirectPet?: () => void;
   onWindowBirdCoveredChange?: (covered: boolean) => void;
+  onWindowBirdDoorChange?: (open: boolean) => void;
   onWindowBirdAudioStateChange?: (state: WinterGardenBirdAudioState) => void;
   onWindowBirdAudioPhrase?: (count: number, species: WindowBirdSpeciesId) => void;
+  onWindowBirdTrill?: (
+    count: number,
+    kind: BirdJoyfulTrillKind,
+    species: WindowBirdSpeciesId,
+  ) => void;
+  onWindowBirdFloorDishCare?: (action: 'feed' | 'groom') => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -541,13 +556,18 @@ export class BookScene {
     const initialWindowBirdSpecies = loadWindowBirdSpecies();
     const initialWindowBirdAudioEnabled = loadWindowBirdAudioEnabled();
     const initialWindowBirdCovered = loadWindowBirdCovered();
+    const initialWindowBirdLullaby = loadWindowBirdLullabyEnabled();
     this.winterGardenBirdAudio = new WinterGardenBirdAudio(
       initialWindowBirdSpecies,
       initialWindowBirdAudioEnabled,
       initialWindowBirdCovered,
+      initialWindowBirdLullaby,
     );
     this.winterGardenBirdAudio.setOnPhraseScheduled((count, species) => {
       this.callbacks.onWindowBirdAudioPhrase?.(count, species);
+    });
+    this.winterGardenBirdAudio.setOnTrillPlayed((count, kind, species) => {
+      this.callbacks.onWindowBirdTrill?.(count, kind, species);
     });
     this.isSoftwareGl = detectSoftwareGl();
     this.currentSpread = clampSpread(initialSpread, initialLeaves.length);
@@ -863,10 +883,17 @@ export class BookScene {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const initialBirdCovered = loadWindowBirdCovered();
-    const initialBirdMood = getWindowBirdMoodSummary(loadWindowBirdCareState(), initialBirdCovered);
+    const initialBirdLullaby = loadWindowBirdLullabyEnabled();
+    const initialBirdMood = getWindowBirdMoodSummary(
+      loadWindowBirdCareState(),
+      initialBirdCovered,
+      initialBirdLullaby,
+    );
     const windowBirdRig = createWindowBirdRig({
       initialSpecies: loadWindowBirdSpecies(),
+      initialCageStyle: loadWindowBirdCageStyle(),
       initialCovered: initialBirdCovered,
+      initialLullabyEnabled: initialBirdLullaby,
       initialSeedFillLevel: initialBirdMood.seedFillLevel,
       initialWaterSparkle: initialBirdMood.waterSparkle,
       maxAnisotropy: this.maxAnisotropy,
@@ -1647,6 +1674,9 @@ export class BookScene {
     if (preset === 'snowglobe') {
       this.deskSnowGlobeRig?.triggerShake(0.82);
     }
+    if (preset === 'bird' || preset === 'window-right') {
+      this.windowBirdRig?.triggerFeatherActivation(0.95);
+    }
     const changed = this.activeCameraPreset !== preset;
     this.activeCameraPreset = preset;
     this.userHasOrbited = false;
@@ -1902,13 +1932,34 @@ export class BookScene {
     this.requestRender();
   }
 
+  public setWindowBirdCageStyle(style: BirdCageStyleId): void {
+    saveWindowBirdCageStyle(style);
+    this.windowBirdRig?.setCageStyle(style);
+    this.requestRender();
+  }
+
   public setWindowBirdAudioEnabled(enabled: boolean): void {
     saveWindowBirdAudioEnabled(enabled);
     if (enabled) {
       this.audio.unlock();
     }
     this.winterGardenBirdAudio.setBirdSongEnabled(enabled);
-    if (!enabled) {
+    if (!enabled && !this.winterGardenBirdAudio.isLullabyEnabled()) {
+      this.emitWindowBirdAudioState('silent');
+    }
+    this.requestRender();
+  }
+
+  public setWindowBirdLullabyEnabled(enabled: boolean): void {
+    saveWindowBirdLullabyEnabled(enabled);
+    if (enabled) {
+      this.audio.unlock();
+    }
+    this.windowBirdRig?.setLullabyMode(enabled);
+    this.winterGardenBirdAudio.setLullabyEnabled(enabled);
+    if (enabled && this.audio.getContext()) {
+      this.emitWindowBirdAudioState('lullaby');
+    } else if (!enabled && !this.winterGardenBirdAudio.isBirdSongEnabled()) {
       this.emitWindowBirdAudioState('silent');
     }
     this.requestRender();
@@ -1920,10 +1971,11 @@ export class BookScene {
     this.audio.playCurtainSwish();
     this.windowBirdRig?.setCovered(covered);
     this.winterGardenBirdAudio.setCageCovered(covered);
-    if (covered) {
+    if (covered && !this.winterGardenBirdAudio.isLullabyEnabled()) {
       this.emitWindowBirdAudioState('silent');
     }
     this.callbacks.onWindowBirdCoveredChange?.(covered);
+    this.callbacks.onWindowBirdDoorChange?.(this.windowBirdRig?.isCageDoorOpen() ?? false);
     this.requestRender();
   }
 
@@ -1931,6 +1983,55 @@ export class BookScene {
     const nextCovered = !(this.windowBirdRig?.getCovered() ?? loadWindowBirdCovered());
     this.setWindowBirdCovered(nextCovered);
     return nextCovered;
+  }
+
+  public toggleWindowBirdDoor(): boolean {
+    if (!this.windowBirdRig || this.windowBirdRig.getCovered()) return false;
+    this.audio.unlock();
+    const isOpen = this.windowBirdRig.toggleCageDoor();
+    this.winterGardenBirdAudio.playCageDoorSound(isOpen, this.audio.getContext());
+    this.callbacks.onWindowBirdDoorChange?.(isOpen);
+    this.requestRender();
+    return isOpen;
+  }
+
+  public ringWindowBirdBell(): void {
+    if (!this.windowBirdRig || this.windowBirdRig.getCovered()) return;
+    this.audio.unlock();
+    this.windowBirdRig.ringBell();
+    this.winterGardenBirdAudio.playCageBellChime(this.audio.getContext());
+    this.requestRender();
+  }
+
+  public pushWindowBirdSwing(): void {
+    if (!this.windowBirdRig || this.windowBirdRig.getCovered()) return;
+    this.audio.unlock();
+    this.windowBirdRig.pushSwing();
+    this.winterGardenBirdAudio.triggerCareChirp();
+    this.requestRender();
+  }
+
+  public triggerWindowBirdTreat(): void {
+    if (!this.windowBirdRig || this.windowBirdRig.getCovered()) return;
+    this.audio.unlock();
+    this.windowBirdRig.triggerTreat();
+    this.winterGardenBirdAudio.triggerCareChirp();
+    this.requestRender();
+  }
+
+  public triggerWindowBirdBath(): void {
+    if (!this.windowBirdRig || this.windowBirdRig.getCovered()) return;
+    this.audio.unlock();
+    this.windowBirdRig.triggerBath();
+    const ctx = this.audio.getContext();
+    this.winterGardenBirdAudio.playWaterBathSplash(ctx);
+    this.winterGardenBirdAudio.playJoyfulTrill('water', ctx, this.elapsedSec);
+    this.requestRender();
+  }
+
+  public triggerWindowBirdActivation(): void {
+    this.windowBirdRig?.triggerFeatherActivation(1.0);
+    this.requestRender();
   }
 
   public performWindowBirdCare(
@@ -1941,7 +2042,16 @@ export class BookScene {
     this.windowBirdRig?.setCareVisuals(seedFillLevel, waterSparkle);
     this.windowBirdRig?.triggerCareAction(action);
     this.audio.unlock();
-    this.winterGardenBirdAudio.triggerCareChirp();
+    const ctx = this.audio.getContext();
+    if (action === 'feed') {
+      this.winterGardenBirdAudio.playSeedScatterFoley(ctx);
+      this.winterGardenBirdAudio.playJoyfulTrill('feeder', ctx, this.elapsedSec);
+    } else if (action === 'groom') {
+      this.winterGardenBirdAudio.playWaterBathSplash(ctx);
+      this.winterGardenBirdAudio.playJoyfulTrill('water', ctx, this.elapsedSec);
+    } else {
+      this.winterGardenBirdAudio.triggerCareChirp();
+    }
     this.requestRender();
   }
 
@@ -2572,7 +2682,22 @@ export class BookScene {
           const zone = zoneHits[0].object.userData.cageZone as CageInteractiveZone | undefined;
           if (zone && this.windowBirdRig.interactWithCageZone(zone, zoneHits[0].point)) {
             this.audio.unlock();
-            if (zone === 'seed-bowl' || zone === 'water-bowl' || zone === 'swing') {
+            const ctx = this.audio.getContext();
+            if (zone === 'bell') {
+              this.winterGardenBirdAudio.playCageBellChime(ctx);
+            } else if (zone === 'door') {
+              const isOpen = this.windowBirdRig.isCageDoorOpen();
+              this.winterGardenBirdAudio.playCageDoorSound(isOpen, ctx);
+              this.callbacks.onWindowBirdDoorChange?.(isOpen);
+            } else if (zone === 'floor-feeder') {
+              this.winterGardenBirdAudio.playSeedScatterFoley(ctx);
+              this.winterGardenBirdAudio.playJoyfulTrill('feeder', ctx, this.elapsedSec);
+              this.callbacks.onWindowBirdFloorDishCare?.('feed');
+            } else if (zone === 'floor-water') {
+              this.winterGardenBirdAudio.playWaterBathSplash(ctx);
+              this.winterGardenBirdAudio.playJoyfulTrill('water', ctx, this.elapsedSec);
+              this.callbacks.onWindowBirdFloorDishCare?.('groom');
+            } else if (zone === 'swing' || zone === 'treat') {
               this.winterGardenBirdAudio.triggerCareChirp();
             }
             this.requestRender();
@@ -2580,16 +2705,20 @@ export class BookScene {
           }
         }
       }
-      // Clicking or tapping the floor-standing birdcage opens the «Птица у окна» panel
+      // Clicking or tapping the floor-standing birdcage opens the «Птица у окна» panel & triggers feather unfurl
       if (
         this.windowBirdRig &&
         this.raycaster.intersectObject(this.windowBirdRig.hitProxy, false).length > 0
       ) {
         if (this.activeCameraPreset === 'bird' && !this.windowBirdRig.getCovered()) {
-          // Already zoomed into the uncovered cage: keep HUD open and gently prompt a lively hop/flight!
+          // Already zoomed into the uncovered cage: prompt a graceful feather unfurl & lively hop/flight!
+          this.windowBirdRig.triggerFeatherActivation(0.88);
           this.windowBirdRig.triggerFlight();
           this.requestRender();
           return;
+        }
+        if (!this.windowBirdRig.getCovered()) {
+          this.windowBirdRig.triggerFeatherActivation(0.95);
         }
         this.callbacks.onWindowBirdClick?.();
         this.requestRender();

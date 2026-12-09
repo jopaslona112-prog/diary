@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   applyDirectPetStroke,
   classifyBirdPetZone,
+  computeWingFeatherLayerLayout,
   createAvianSkeletonAnimState,
   createDirectPettingState,
   endDirectPetStroke,
   evaluateAvianSkeletalPose,
   evaluateAvianVocalMimicry,
+  evaluateBilateralFootClearance,
   evaluateToeContactKinematics,
   getArticulatedToeSpecs,
   setAvianCursorLookTarget,
@@ -363,6 +365,74 @@ test('biological gaze-shift blink reflex triggers natural asymmetric eyelid blin
   }
   assert.ok(sawSaccadeBlink, 'expected natural gaze-shift blink reflex during head saccades');
 });
+
+test('bilateral feet, legs, and toes maintain strictly positive clearance with zero interpenetration across all species and stances', () => {
+  const speciesSpacings = [
+    { name: 'robin', footType: 'anisodactyl' as const, spacing: 0.0265, hipY: 0.064 },
+    { name: 'budgie', footType: 'zygodactyl' as const, spacing: 0.0245, hipY: 0.05 },
+    { name: 'cockatiel', footType: 'zygodactyl' as const, spacing: 0.026, hipY: 0.058 },
+  ];
+
+  const stances = [
+    { label: 'perch-neutral', pelvisX: 0, pelvisY: 0, flat: 0, air: 0, mode: 'perch' as const, grip: 1.0, radius: BIRD_LOCAL_MAIN_PERCH_RADIUS },
+    { label: 'perch-sway-left', pelvisX: -0.015, pelvisY: -0.01, flat: 0, air: 0, mode: 'perch' as const, grip: 1.0, radius: BIRD_LOCAL_MAIN_PERCH_RADIUS },
+    { label: 'perch-sway-right', pelvisX: 0.015, pelvisY: -0.01, flat: 0, air: 0, mode: 'perch' as const, grip: 1.0, radius: BIRD_LOCAL_MAIN_PERCH_RADIUS },
+    { label: 'swing-tight', pelvisX: 0.008, pelvisY: -0.006, flat: 0, air: 0, mode: 'swing' as const, grip: 1.24, radius: BIRD_LOCAL_SWING_BAR_RADIUS },
+    { label: 'bowl-rim', pelvisX: -0.006, pelvisY: -0.008, flat: 0, air: 0, mode: 'bowl-rim' as const, grip: 1.3, radius: BIRD_LOCAL_BOWL_RIM_RADIUS },
+    { label: 'floor-flat', pelvisX: 0.005, pelvisY: -0.004, flat: 1, air: 0, mode: 'floor' as const, grip: 0, radius: 0 },
+    { label: 'airborne-tuck', pelvisX: 0, pelvisY: 0.01, flat: 0, air: 1, mode: 'perch' as const, grip: 0.6, radius: BIRD_LOCAL_MAIN_PERCH_RADIUS },
+  ];
+
+  for (const sp of speciesSpacings) {
+    for (const st of stances) {
+      const report = evaluateBilateralFootClearance(
+        sp.footType,
+        sp.spacing,
+        sp.hipY,
+        st.pelvisX,
+        st.pelvisY,
+        0,
+        st.air,
+        {
+          flatBlend: st.flat,
+          surfaceGripTightness: st.grip,
+          surfaceRadiusLocal: st.radius,
+        },
+      );
+      assert.equal(
+        report.hasInterpenetration,
+        false,
+        `${sp.name} (${st.label}) had foot/leg interpenetration: bilateralToe=${report.minBilateralToeClearance.toFixed(5)}, joint=${report.minBilateralJointClearance.toFixed(5)}, sameFoot=${report.minSameFootToeClearance.toFixed(5)}`,
+      );
+      assert.ok(report.minBilateralToeClearance > 0.002, `${sp.name} (${st.label}) bilateral toe clearance too tight: ${report.minBilateralToeClearance}`);
+      assert.ok(report.minBilateralJointClearance > 0.015, `${sp.name} (${st.label}) bilateral joint clearance too tight: ${report.minBilateralJointClearance}`);
+    }
+  }
+});
+
+test('wing feather layer layout strictly stratifies alula, coverts, secondaries, and primaries with positive shingle clearance', () => {
+  for (const side of [-1, 1] as const) {
+    const layout = computeWingFeatherLayerLayout(side, 0.09, 0.1, 0.068);
+    assert.equal(layout.coverts.length, 5);
+    assert.equal(layout.secondaries.length, 6);
+    assert.equal(layout.primaries.length, 7);
+    assert.ok(
+      layout.minTierVerticalGap >= 0.0024,
+      `expected strict vertical tier separation >= 0.0024, got ${layout.minTierVerticalGap}`,
+    );
+    assert.ok(layout.minBladeStepGap >= 0.0005, `expected positive shingle step gap, got ${layout.minBladeStepGap}`);
+    assert.ok(layout.alula.posY > layout.coverts[0].posY, 'alula must sit cleanly above coverts');
+    assert.ok(
+      layout.coverts[layout.coverts.length - 1].posY > layout.secondaries[0].posY,
+      'coverts must sit cleanly above secondaries',
+    );
+    assert.ok(
+      layout.secondaries[layout.secondaries.length - 1].posY > layout.primaries[0].posY,
+      'secondaries must sit cleanly above primaries',
+    );
+  }
+});
+
 
 
 

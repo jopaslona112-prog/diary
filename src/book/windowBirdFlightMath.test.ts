@@ -1,16 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BIRD_LOCAL_BOWL_RIM_RADIUS,
   BIRD_LOCAL_MAIN_PERCH_RADIUS,
   BIRD_LOCAL_SWING_BAR_RADIUS,
   CAGE_FLIGHT_MAX_Y,
   CAGE_FLIGHT_MIN_Y,
   CAGE_FLIGHT_SAFE_RADIUS,
   CAGE_PERCH_SPOTS,
+  CAGE_SWING_MAX_ANGLE,
+  CAGE_SWING_PIVOT_Z,
+  CAGE_SWING_ROPE_LEN,
   commandBirdFlightTo,
   createCageFlightState,
   evaluateCageFlightPose,
+  nudgeCageSwing,
   stepCageFlightState,
   triggerScenicCageFlight,
 } from './windowBirdFlightMath';
@@ -64,13 +67,26 @@ test('3D cage flight progresses through takeoff, airborne wingbeats, landing fla
   assert.ok(Math.abs(state.swingAngle) > 0.01 || Math.abs(state.swingVel) > 0.05);
 });
 
-test('bowl flights perform realistic pecking at seed bowl and dip-and-swallow drinking at water bowl', () => {
+test('floor dish flights perform realistic pecking at floor feeder and dip-and-swallow drinking at floor water saucer without dish overlap', () => {
   const state = createCageFlightState(99);
-  commandBirdFlightTo(state, 'seed-bowl', false, false);
+  // Redundant raised wall-mounted side bowls have been removed from cage routes
+  assert.equal('seed-bowl' in CAGE_PERCH_SPOTS, false);
+  assert.equal('water-bowl' in CAGE_PERCH_SPOTS, false);
+
+  // Floor spots maintain generous clearance from both floor dishes (-0.16, 0.21) and (0.15, 0.22)
+  for (const id of ['tray-floor-left', 'tray-floor-center', 'tray-floor-right'] as const) {
+    const sp = CAGE_PERCH_SPOTS[id];
+    const distToFeeder = Math.hypot(sp.x - -0.16, sp.z - 0.21);
+    const distToWater = Math.hypot(sp.x - 0.15, sp.z - 0.22);
+    assert.ok(distToFeeder >= 0.22, `${id} too close to floor feeder (${distToFeeder})`);
+    assert.ok(distToWater >= 0.22, `${id} too close to floor water dish (${distToWater})`);
+  }
+
+  commandBirdFlightTo(state, 'tray-floor-left', false, false);
   for (let i = 0; i < 100; i++) {
     stepCageFlightState(state, 0.025, false, false, false);
   }
-  assert.equal(state.currentSpot, 'seed-bowl');
+  assert.equal(state.currentSpot, 'tray-floor-left');
 
   let maxEatPitch = 0;
   let maxEatBeak = 0;
@@ -80,15 +96,15 @@ test('bowl flights perform realistic pecking at seed bowl and dip-and-swallow dr
     maxEatPitch = Math.max(maxEatPitch, pose.bowlHeadPitch);
     maxEatBeak = Math.max(maxEatBeak, pose.bowlBeakOpen);
   }
-  assert.ok(maxEatPitch > 0.25, 'expected pecking head motion at seed bowl');
+  assert.ok(maxEatPitch > 0.25, 'expected pecking head motion at floor feeder');
   assert.ok(maxEatBeak > 0.08, 'expected beak opening while eating seeds');
 
-  // Now fly to water bowl and verify downward dip + upward swallow tilt
-  commandBirdFlightTo(state, 'water-bowl', false, false);
+  // Now walk to floor water saucer and verify downward dip + upward swallow tilt
+  commandBirdFlightTo(state, 'tray-floor-right', false, false);
   for (let i = 0; i < 100; i++) {
     stepCageFlightState(state, 0.025, false, false, false);
   }
-  assert.equal(state.currentSpot, 'water-bowl');
+  assert.equal(state.currentSpot, 'tray-floor-right');
   let minDrinkHead = Infinity;
   let maxDrinkHead = -Infinity;
   for (let i = 0; i < 80; i++) {
@@ -97,7 +113,7 @@ test('bowl flights perform realistic pecking at seed bowl and dip-and-swallow dr
     minDrinkHead = Math.min(minDrinkHead, pose.bowlHeadPitch);
     maxDrinkHead = Math.max(maxDrinkHead, pose.bowlHeadPitch);
   }
-  assert.ok(maxDrinkHead > 0.2, 'expected downward dip toward water');
+  assert.ok(maxDrinkHead > 0.2, 'expected downward dip toward floor water dish');
   assert.ok(minDrinkHead < -0.2, 'expected upward swallow tilt after drinking');
 });
 
@@ -190,25 +206,28 @@ test('cage flight pose exposes accurate surfaceMode, grip tightness, swing balan
   assert.ok(coveredSleep.surfaceGripTightness >= 1.35, 'sleep lock should tighten toe grip');
   assert.equal(coveredSleep.floorContactShadow, 0);
 
-  // Hanging swing gives tighter dowel grip + live counter-balance pitch & wing micro-flutter
+  // Hanging swing gives tighter dowel grip + live counter-balance pitch, and stays safely clear of dome bars on strong push
   commandBirdFlightTo(state, 'swing-perch', false, false);
   for (let i = 0; i < 120; i++) {
     stepCageFlightState(state, 0.025, false, false, false);
   }
+  nudgeCageSwing(state, 2.2, false);
+  let maxAbsSwingAngle = 0;
+  for (let i = 0; i < 80; i++) {
+    stepCageFlightState(state, 0.025, false, false, false);
+    const p = evaluateCageFlightPose(state, false, false);
+    maxAbsSwingAngle = Math.max(maxAbsSwingAngle, Math.abs(p.swingAngle));
+    // Even with a long cockatiel tail extending 0.28m behind anchor, never clip back cage wall (barRadius=0.59)
+    const backmostTailZ = CAGE_SWING_PIVOT_Z - Math.sin(CAGE_SWING_MAX_ANGLE) * CAGE_SWING_ROPE_LEN - 0.28;
+    assert.ok(backmostTailZ > -0.56, `swing backmost tail Z (${backmostTailZ}) clipped cage wall`);
+  }
+  assert.ok(maxAbsSwingAngle <= CAGE_SWING_MAX_ANGLE + 1e-6);
+
   const swingPose = evaluateCageFlightPose(state, false, false);
   assert.equal(swingPose.surfaceMode, 'swing');
   assert.equal(swingPose.surfaceRadiusLocal, BIRD_LOCAL_SWING_BAR_RADIUS);
   assert.ok(swingPose.surfaceGripTightness > 1.2);
   assert.ok(Math.abs(swingPose.swingBalancePitch) > 0.005 || swingPose.swingBalanceWingFlutter > 0.005);
-
-  // Bowl rim sits at exact torus crown Y=1.701 and gives firm curved-lip grip
-  assert.equal(CAGE_PERCH_SPOTS['seed-bowl'].y, 1.701);
-  assert.equal(CAGE_PERCH_SPOTS['water-bowl'].y, 1.701);
-  commandBirdFlightTo(state, 'seed-bowl', false, true);
-  const bowlPose = evaluateCageFlightPose(state, false, false);
-  assert.equal(bowlPose.surfaceMode, 'bowl-rim');
-  assert.equal(bowlPose.surfaceRadiusLocal, BIRD_LOCAL_BOWL_RIM_RADIUS);
-  assert.ok(bowlPose.surfaceGripTightness >= 1.25);
 
   // Walnut tray floor engages flat floor mode, zero cylinder radius, zero wrap grip, and full contact shadow
   commandBirdFlightTo(state, 'tray-floor-center', false, true);

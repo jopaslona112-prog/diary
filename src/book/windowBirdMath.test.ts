@@ -4,16 +4,28 @@ import { RIGHT_WINDOW_BOUNDS } from './rightWindowMath';
 import { EXTENDED_DESK_METRICS } from './troyDioramaMath';
 import {
   applyWindowBirdCareAction,
+  BIRD_CAGE_STYLE_CATALOG,
   createDefaultWindowBirdCareState,
+  createFeatherActivationState,
+  createFloorSeedScatterPool,
   createWindowBirdIdleState,
   decayWindowBirdCareState,
+  DEFAULT_WINDOW_BIRD_CAGE_STYLE,
   DEFAULT_WINDOW_BIRD_COVERED,
   DEFAULT_WINDOW_BIRD_SPECIES,
+  evaluateFeatherActivationPose,
   evaluateNaturalAvianBlink,
   evaluateWindowBirdPose,
+  FEATHER_ACTIVATION_DURATION_SEC,
+  getBirdCageStyleMeta,
   getWindowBirdMoodSummary,
+  sanitizeBirdCageStyle,
   sanitizeWindowBirdSpecies,
+  stepFeatherActivation,
+  stepFloorSeedScatter,
   stepWindowBirdIdleState,
+  triggerFeatherActivation,
+  triggerFloorSeedScatter,
   triggerWindowBirdCareReaction,
   validateBirdcageClearance,
   WINDOW_BIRD_CATALOG,
@@ -193,4 +205,109 @@ test('natural avian eye blink closes faster than it reopens and occasionally tri
   assert.ok(state.blinkCount >= 20, `expected natural periodic blinks, got ${state.blinkCount}`);
   assert.ok(state.doubleBlinkCount >= 1, `expected occasional natural double-blinks, got ${state.doubleBlinkCount}`);
 });
+
+test('birdcage style catalog provides 3 distinct architectural variants and sanitizes unknown values', () => {
+  assert.equal(DEFAULT_WINDOW_BIRD_CAGE_STYLE, 'brass-victorian');
+  assert.deepEqual(
+    BIRD_CAGE_STYLE_CATALOG.map((s) => s.id),
+    ['brass-victorian', 'porcelain-conservatory', 'walnut-pavilion'],
+  );
+  assert.equal(sanitizeBirdCageStyle('porcelain-conservatory'), 'porcelain-conservatory');
+  assert.equal(sanitizeBirdCageStyle('walnut-pavilion'), 'walnut-pavilion');
+  assert.equal(sanitizeBirdCageStyle('invalid'), 'brass-victorian');
+  assert.equal(getBirdCageStyleMeta('porcelain-conservatory').nameRu, 'Фарфоровая оранжерея');
+});
+
+test('smooth feather-unfurling & gentle swaying activation rises, oscillates, settles to zero, and respects reducedMotion/covered', () => {
+  const act = createFeatherActivationState();
+  triggerFeatherActivation(act, 1.0, false);
+  assert.equal(act.active, true);
+  assert.equal(act.activationCount, 1);
+
+  let maxUnfurl = 0;
+  let maxFluff = 0;
+  let minSway = 0;
+  let maxSway = 0;
+  let maxRipple = 0;
+  let maxTailFan = 0;
+  const steps = Math.ceil((FEATHER_ACTIVATION_DURATION_SEC + 0.2) / 0.05);
+
+  for (let i = 0; i < steps; i++) {
+    stepFeatherActivation(act, 0.05, false, false);
+    const p = evaluateFeatherActivationPose(act, false, false);
+    maxUnfurl = Math.max(maxUnfurl, p.wingUnfurl);
+    maxFluff = Math.max(maxFluff, p.fluffBoost);
+    minSway = Math.min(minSway, p.wingSwayLeft);
+    maxSway = Math.max(maxSway, p.wingSwayLeft);
+    maxRipple = Math.max(maxRipple, Math.abs(p.featherTipRipple));
+    maxTailFan = Math.max(maxTailFan, p.tailFan);
+  }
+
+  assert.equal(act.active, false, 'activation must settle cleanly to rest after duration');
+  assert.ok(maxUnfurl >= 0.25 && maxUnfurl <= 0.46, `unexpected maxUnfurl=${maxUnfurl}`);
+  assert.ok(maxFluff >= 0.5, `expected lush plumage fluff boost, got ${maxFluff}`);
+  assert.ok(minSway < -0.04 && maxSway > 0.04, `expected gentle bilateral sway wave, got [${minSway}, ${maxSway}]`);
+  assert.ok(maxRipple > 0.08, `expected smooth feather-tip ripple, got ${maxRipple}`);
+  assert.ok(maxTailFan > 0.3, `expected graceful tail fan, got ${maxTailFan}`);
+
+  // Reduced motion & covered states cleanly suppress activation
+  const rm = createFeatherActivationState();
+  triggerFeatherActivation(rm, 1.0, true);
+  assert.equal(rm.active, false);
+  const cov = createFeatherActivationState();
+  triggerFeatherActivation(cov, 1.0, false);
+  stepFeatherActivation(cov, 0.2, false, true);
+  assert.equal(cov.active, false);
+  assert.equal(evaluateFeatherActivationPose(cov, false, true).wingUnfurl, 0);
+
+  // Evening lullaby mood summary reflects calm nocturnal atmosphere
+  const care = createDefaultWindowBirdCareState(1000);
+  assert.equal(getWindowBirdMoodSummary(care, false, true).labelRu, 'Слушает колыбельную');
+  assert.equal(getWindowBirdMoodSummary(care, true, true).labelRu, 'Спит под колыбельную');
+});
+
+test('floor feeder seed scatter pool launches 3D grains, keeps them inside cage tray bounds, and settles cleanly on tray floor', () => {
+  const originX = -0.16;
+  const originZ = 0.21;
+  const floorY = 1.484;
+  const maxTrayRadius = 0.56;
+  const pool = createFloorSeedScatterPool(28, originX, originZ, floorY, maxTrayRadius, 0x12345678);
+
+  assert.equal(pool.seeds.length, 28);
+  assert.equal(pool.burstCount, 0);
+  const variants = new Set(pool.seeds.map((s) => s.variant));
+  assert.equal(variants.size, 3);
+
+  // Trigger full burst scatter
+  triggerFloorSeedScatter(pool, originX, originZ, floorY, maxTrayRadius, false);
+  assert.equal(pool.burstCount, 1);
+  assert.ok(pool.seeds.some((s) => s.vy > 0.35), 'burst should launch seeds upward out of the feeder');
+
+  let maxObservedY = floorY;
+  let maxSpreadFromOrigin = 0;
+  for (let i = 0; i < 160; i++) {
+    stepFloorSeedScatter(pool, 1 / 60, floorY, maxTrayRadius);
+    for (const seed of pool.seeds) {
+      assert.ok(Number.isFinite(seed.x) && Number.isFinite(seed.y) && Number.isFinite(seed.z));
+      assert.ok(seed.y >= floorY + 0.004, 'seeds must never sink below tray floor');
+      const radial = Math.hypot(seed.x, seed.z);
+      assert.ok(radial <= maxTrayRadius - 0.025, `seed radial ${radial} escaped circular tray`);
+      if (seed.y > maxObservedY) maxObservedY = seed.y;
+      const spread = Math.hypot(seed.x - originX, seed.z - originZ);
+      if (spread > maxSpreadFromOrigin) maxSpreadFromOrigin = spread;
+    }
+  }
+
+  assert.ok(maxObservedY > floorY + 0.075, `seeds should arc visibly above feeder rim (got ${maxObservedY - floorY})`);
+  assert.ok(maxSpreadFromOrigin > 0.12, `seeds should scatter visibly across cage floor (got ${maxSpreadFromOrigin})`);
+  const settledCount = pool.seeds.filter((s) => s.settled).length;
+  assert.ok(settledCount >= 24, `most seeds should settle on the floor after ~2.6s (got ${settledCount}/28)`);
+
+  // Reduced-motion mode immediately repositions settled grains without airborne bounce
+  triggerFloorSeedScatter(pool, originX, originZ, floorY, maxTrayRadius, true);
+  assert.equal(pool.burstCount, 2);
+  assert.ok(pool.seeds.every((s) => s.settled && Math.abs(s.y - (floorY + 0.0045)) < 1e-4));
+});
+
+
 

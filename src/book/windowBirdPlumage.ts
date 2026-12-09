@@ -12,6 +12,7 @@ import {
   type PlumageMaterialPart,
 } from './windowBirdFurMath';
 import {
+  computeWingFeatherLayerLayout,
   getArticulatedToeSpecs,
   solveArticulatedToePose,
   type ArticulatedToeSpec,
@@ -54,15 +55,19 @@ export interface AvianWingRig {
   forearm: THREE.Group;
   hand: THREE.Group;
   alulaMesh: THREE.Mesh;
+  alulaFoldYaw: number;
   covertBlades: THREE.Mesh[];
   covertFoldYaws: number[];
   covertFlyYaws: number[];
+  covertBasePitches: number[];
   secondaryBlades: THREE.Mesh[];
   secondaryFoldYaws: number[];
   secondaryFlyYaws: number[];
+  secondaryBasePitches: number[];
   primaryBlades: THREE.Mesh[];
   primaryFoldYaws: number[];
   primaryFlyYaws: number[];
+  primaryBasePitches: number[];
   foldPitchX: number;
   foldTuckY: number;
   foldDropZ: number;
@@ -2036,19 +2041,21 @@ function buildSculptedFlappingWing(
     foldDropZ: number;
   },
 ): AvianWingRig {
+  const layout = computeWingFeatherLayerLayout(side, spec.span1, spec.span2, spec.chord);
   const shoulder = new THREE.Group();
   shoulder.rotation.order = 'XYZ';
 
-  // 0) Seamless dorsal scapular & leading-edge patagium shoulder bridge so wing merges flush into torso!
+  // 0) Sleek dorsal scapular & leading-edge shoulder bridge positioned cleanly above the covert tier
   const scapularGeo = createWingAirfoilCovertGeometry(
     ctx,
     side,
-    spec.span1 * 1.48,
-    spec.chord * 1.02,
-    0.0108,
-    -side * 0.013,
+    spec.span1 * 1.28,
+    spec.chord * 0.8,
+    0.0072,
+    -side * 0.008,
   );
   const shoulderMesh = new THREE.Mesh(scapularGeo, covertMat);
+  shoulderMesh.position.set(0, 0.0076, spec.chord * 0.14);
   shoulderMesh.castShadow = true;
   shoulderMesh.receiveShadow = true;
   shoulder.add(shoulderMesh);
@@ -2057,62 +2064,64 @@ function buildSculptedFlappingWing(
     const mirrorGeo = createWingAirfoilCovertGeometry(
       ctx,
       side,
-      spec.span1 * 1.28,
-      spec.chord * 0.38,
-      0.0092,
-      -side * 0.004,
+      spec.span1 * 1.12,
+      spec.chord * 0.34,
+      0.0052,
+      -side * 0.002,
     );
     const mirrorMesh = new THREE.Mesh(mirrorGeo, whiteMirrorMat);
-    mirrorMesh.position.set(0, 0.0032, spec.chord * 0.22);
+    mirrorMesh.position.set(0, 0.0094, spec.chord * 0.24);
     mirrorMesh.castShadow = true;
     mirrorMesh.receiveShadow = true;
     shoulder.add(mirrorMesh);
   }
 
-  // Row of 5 sculpted lesser/median covert feather blades creating a sleek flush layered shoulder
+  // Row of 5 strictly shingled lesser/median covert feather blades (top tier — lush overlap, zero interpenetration!)
   const covertBlades: THREE.Mesh[] = [];
   const covertFoldYaws: number[] = [];
   const covertFlyYaws: number[] = [];
+  const covertBasePitches: number[] = [];
   const shoulderCovertBladeGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
     spec.chord * 0.86,
-    spec.span1 * 0.48,
-    0.0022,
-    0.0022,
-    0.0014,
+    spec.span1 * 0.58,
+    0.0017,
+    0.002,
+    0.0012,
   );
-  for (let i = 0; i < 5; i++) {
-    const t = i / 4;
+  for (const b of layout.coverts) {
     const cov = new THREE.Mesh(shoulderCovertBladeGeo, covertMat);
-    cov.position.set(side * (0.002 + t * spec.span1 * 0.84), 0.0022 - t * 0.0005, -spec.chord * 0.03);
-    const foldYaw = -side * (1.5 + t * 0.04);
-    const flyYaw = -side * (0.06 + t * 0.18);
+    cov.position.set(b.posX, b.posY, b.posZ);
     cov.rotation.order = 'YXZ';
-    cov.rotation.y = foldYaw;
-    cov.rotation.x = 0.04;
+    cov.rotation.y = b.foldYaw;
+    cov.rotation.x = b.pitchX;
+    cov.rotation.z = b.rollZ;
+    cov.scale.set(b.scaleX, 1, b.scaleZ);
     cov.castShadow = true;
     cov.receiveShadow = true;
     shoulder.add(cov);
     covertBlades.push(cov);
-    covertFoldYaws.push(foldYaw);
-    covertFlyYaws.push(flyYaw);
+    covertFoldYaws.push(b.foldYaw);
+    covertFlyYaws.push(b.flyYaw);
+    covertBasePitches.push(b.pitchX);
   }
 
-  // 2) Forearm bone (Radius/Ulna): smooth leading cuff + 6 sculpted 3D secondary flight feathers
+  // 2) Forearm bone (Radius/Ulna): slim leading cuff seated cleanly between coverts & secondaries + 6 secondary blades
   const forearm = new THREE.Group();
   forearm.rotation.order = 'XYZ';
-  forearm.position.set(side * spec.span1, -0.0008, -0.0008);
+  forearm.position.set(side * spec.span1, -0.0004, -0.0006);
   shoulder.add(forearm);
 
   const forearmCuffGeo = createWingAirfoilCovertGeometry(
     ctx,
     side,
-    spec.span2 * 1.28,
-    spec.chord * 0.78,
-    0.0082,
-    -side * 0.014,
+    spec.span2 * 1.18,
+    spec.chord * 0.64,
+    0.005,
+    -side * 0.008,
   );
   const forearmCuff = new THREE.Mesh(forearmCuffGeo, covertMat);
+  forearmCuff.position.set(0, 0.0032, spec.chord * 0.14);
   forearmCuff.castShadow = true;
   forearmCuff.receiveShadow = true;
   forearm.add(forearmCuff);
@@ -2121,13 +2130,13 @@ function buildSculptedFlappingWing(
     const mirror2Geo = createWingAirfoilCovertGeometry(
       ctx,
       side,
-      spec.span2 * 1.1,
-      spec.chord * 0.32,
-      0.007,
-      -side * 0.01,
+      spec.span2 * 0.98,
+      spec.chord * 0.28,
+      0.0042,
+      -side * 0.004,
     );
     const mirror2 = new THREE.Mesh(mirror2Geo, whiteMirrorMat);
-    mirror2.position.set(0, 0.0026, spec.chord * 0.17);
+    mirror2.position.set(0, 0.0052, spec.chord * 0.22);
     mirror2.castShadow = true;
     mirror2.receiveShadow = true;
     forearm.add(mirror2);
@@ -2136,92 +2145,89 @@ function buildSculptedFlappingWing(
   const secondaryBlades: THREE.Mesh[] = [];
   const secondaryFoldYaws: number[] = [];
   const secondaryFlyYaws: number[] = [];
+  const secondaryBasePitches: number[] = [];
   const secondaryBladeGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
     spec.chord * 1.28,
-    spec.span2 * 0.5,
-    0.0021,
-    0.0026,
-    0.0018,
+    spec.span2 * 0.6,
+    0.0017,
+    0.0022,
+    0.0015,
   );
-  for (let i = 0; i < 6; i++) {
-    const t = i / 5;
+  for (const b of layout.secondaries) {
     const sec = new THREE.Mesh(secondaryBladeGeo, secondaryMat);
-    sec.position.set(side * (t * spec.span2 * 0.9), 0.0014 - t * 0.0005, -spec.chord * 0.05);
-    const foldYaw = -side * (1.52 + t * 0.04);
-    const flyYaw = -side * (0.05 + t * 0.3);
+    sec.position.set(b.posX, b.posY, b.posZ);
     sec.rotation.order = 'YXZ';
-    sec.rotation.y = foldYaw;
-    sec.rotation.x = 0.03;
-    sec.scale.set(1, 1, 0.88 + t * 0.14);
+    sec.rotation.y = b.foldYaw;
+    sec.rotation.x = b.pitchX;
+    sec.rotation.z = b.rollZ;
+    sec.scale.set(b.scaleX, 1, b.scaleZ);
     sec.castShadow = true;
     sec.receiveShadow = true;
     forearm.add(sec);
     secondaryBlades.push(sec);
-    secondaryFoldYaws.push(foldYaw);
-    secondaryFlyYaws.push(flyYaw);
+    secondaryFoldYaws.push(b.foldYaw);
+    secondaryFlyYaws.push(b.flyYaw);
+    secondaryBasePitches.push(b.pitchX);
   }
 
-  // 3) Hand / wrist bone: 7 sculpted slotted 3D primary flight feathers forming a crisp tapered wingtip!
+  // 3) Hand / wrist bone: 7 strictly shingled slotted 3D primary flight feathers (lower tier — zero z-fighting!)
   const hand = new THREE.Group();
   hand.rotation.order = 'XYZ';
-  hand.position.set(side * spec.span2, 0.0005, 0.0018);
+  hand.position.set(side * spec.span2, -0.0005, 0.0014);
   forearm.add(hand);
 
   const primaryBlades: THREE.Mesh[] = [];
   const primaryFoldYaws: number[] = [];
   const primaryFlyYaws: number[] = [];
+  const primaryBasePitches: number[] = [];
   const primaryBladeGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
     spec.chord * 1.48,
-    spec.span2 * 0.36,
-    0.0019,
-    0.0024,
-    0.0016,
+    spec.span2 * 0.46,
+    0.0015,
+    0.002,
+    0.0014,
   );
 
-  for (let i = 0; i < 7; i++) {
-    const t = i / 6;
+  for (const b of layout.primaries) {
     const p = new THREE.Mesh(primaryBladeGeo, primaryMat);
-    p.position.set(side * (t * 0.0075), 0.0008 - t * 0.0007, -spec.chord * 0.02 + t * 0.005);
-    // Folded: sleek tapered bundle crossing gracefully toward upper tail coverts
-    // Flight: fan wide with authentic outer slotted primary feathers!
-    const foldYaw = -side * (1.55 + t * 0.03);
-    const flyYaw = -side * (0.44 + t * 1.06);
+    p.position.set(b.posX, b.posY, b.posZ);
     p.rotation.order = 'YXZ';
-    p.rotation.y = foldYaw;
-    p.rotation.x = 0.025 + t * 0.012;
-    const lenMul = 0.78 + Math.sin(t * Math.PI * 0.84 + 0.24) * 0.26;
-    p.scale.set(1 - t * 0.14, 1, lenMul);
+    p.rotation.y = b.foldYaw;
+    p.rotation.x = b.pitchX;
+    p.rotation.z = b.rollZ;
+    p.scale.set(b.scaleX, 1, b.scaleZ);
     p.castShadow = true;
     p.receiveShadow = true;
     hand.add(p);
     primaryBlades.push(p);
-    primaryFoldYaws.push(foldYaw);
-    primaryFlyYaws.push(flyYaw);
+    primaryFoldYaws.push(b.foldYaw);
+    primaryFlyYaws.push(b.flyYaw);
+    primaryBasePitches.push(b.pitchX);
   }
 
-  // Sculpted leading-edge alula (bastard wing / thumb feather) tucked sleekly along the outer wrist edge
+  // Sculpted leading-edge alula (bastard wing / thumb feather) cleanly elevated above wrist primaries
   const alulaGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
     spec.chord * 0.36,
     spec.span2 * 0.18,
-    0.0018,
-    0.0016,
+    0.0015,
+    0.0014,
     0.0008,
   );
   const alulaMesh = new THREE.Mesh(alulaGeo, covertMat);
-  alulaMesh.position.set(side * 0.001, 0.0032, spec.chord * 0.12);
+  alulaMesh.position.set(layout.alula.posX, layout.alula.posY, layout.alula.posZ);
   alulaMesh.rotation.order = 'YXZ';
-  alulaMesh.rotation.y = -side * 1.54;
-  alulaMesh.rotation.x = 0.03;
+  alulaMesh.rotation.y = layout.alula.foldYaw;
+  alulaMesh.rotation.x = layout.alula.pitchX;
   alulaMesh.castShadow = true;
   alulaMesh.receiveShadow = true;
   hand.add(alulaMesh);
 
   shoulder.rotation.set(spec.foldPitchX, -side * spec.foldTuckY, -side * spec.foldDropZ);
-  forearm.rotation.set(0, 0, -side * 0.16);
-  hand.rotation.set(0, 0, -side * 0.18);
+  forearm.rotation.set(0, 0, -side * 0.14);
+  hand.rotation.set(0, 0, -side * 0.14);
 
   return {
     side,
@@ -2229,15 +2235,19 @@ function buildSculptedFlappingWing(
     forearm,
     hand,
     alulaMesh,
+    alulaFoldYaw: layout.alula.foldYaw,
     covertBlades,
     covertFoldYaws,
     covertFlyYaws,
+    covertBasePitches,
     secondaryBlades,
     secondaryFoldYaws,
     secondaryFlyYaws,
+    secondaryBasePitches,
     primaryBlades,
     primaryFoldYaws,
     primaryFlyYaws,
+    primaryBasePitches,
     foldPitchX: spec.foldPitchX,
     foldTuckY: spec.foldTuckY,
     foldDropZ: spec.foldDropZ,
@@ -2604,6 +2614,7 @@ function addRealisticAvianLegs(
     for (const tSpec of toeSpecs) {
       const root = new THREE.Group();
       root.rotation.order = 'YXZ';
+      root.position.set(tSpec.padOffsetX, 0, tSpec.padOffsetZ);
       const initPose = solveArticulatedToePose(tSpec, 0, 0, 0, 1, localPerchR);
       root.rotation.y = initPose.yaw;
       root.rotation.x = initPose.proxPitch;
@@ -3011,7 +3022,8 @@ function buildSculptedFannedTail(
   for (let i = 0; i < count; i++) {
     const norm = (i / (count - 1)) * 2 - 1;
     const f = new THREE.Mesh(featherGeo, rectrixMat);
-    f.position.set(norm * featherWidth * 0.24, -Math.abs(norm) * 0.003, 0);
+    // Strict vertical shingle stagger so overlapping tail rectrices never z-fight
+    f.position.set(norm * featherWidth * 0.25, -Math.abs(norm) * 0.0026 - (i % 2) * 0.0008, 0);
     const baseYaw = -norm * spreadAngle;
     f.rotation.y = baseYaw;
     f.rotation.z = norm * 0.06;
@@ -3094,7 +3106,7 @@ export function buildRealisticRobin(ctx: BirdPlumageFactoryContext): SculptedBir
   );
 
   const restLegHeight = 0.056;
-  const legSpacingX = 0.022;
+  const legSpacingX = 0.0265;
   const { leftLeg, rightLeg } = addRealisticAvianLegs(
     ctx,
     group,
@@ -3152,23 +3164,23 @@ export function buildRealisticRobin(ctx: BirdPlumageFactoryContext): SculptedBir
   neckShell.receiveShadow = true;
   fluffGroup.add(neckShell);
 
-  // Seamless sleek 3-bone flapping wings tucked snugly along dorsal flanks
+  // Seamless sleek 3-bone flapping wings seated cleanly outside the upper torso flank contour (zero torso clipping!)
   const wingSpec = {
     span1: 0.042,
     span2: 0.04,
     chord: 0.053,
-    foldPitchX: 0.92,
-    foldTuckY: 0.24,
-    foldDropZ: 1.54,
+    foldPitchX: 0.74,
+    foldTuckY: 0.17,
+    foldDropZ: 1.44,
   };
   const leftWing = buildSculptedFlappingWing(ctx, -1, covertMat, secondaryMat, primaryMat, null, wingSpec);
-  leftWing.shoulder.position.set(-0.039, 0.03, 0.005);
+  leftWing.shoulder.position.set(-0.045, 0.032, 0.004);
   bodyPivot.add(leftWing.shoulder);
 
   const rightWing = buildSculptedFlappingWing(ctx, 1, covertMat, secondaryMat, primaryMat, null, wingSpec);
-  rightWing.shoulder.position.set(0.039, 0.03, 0.005);
+  rightWing.shoulder.position.set(0.045, 0.032, 0.004);
   bodyPivot.add(rightWing.shoulder);
-  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.039, 0.03, 0.005, 0.96);
+  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.045, 0.034, 0.004, 0.94);
 
   const tailRestRotX = 0.24;
   const { tailPivot, tailFeathers, tailBaseYaws } = buildSculptedFannedTail(
@@ -3390,7 +3402,7 @@ export function buildRealisticBudgie(ctx: BirdPlumageFactoryContext): SculptedBi
   const eyeRingMat = ctx.trackMat(new THREE.MeshStandardMaterial({ color: 0xd6cfbc, roughness: 0.78 }));
 
   const restLegHeight = 0.046;
-  const legSpacingX = 0.019;
+  const legSpacingX = 0.0245;
   const { leftLeg, rightLeg } = addRealisticAvianLegs(
     ctx,
     group,
@@ -3452,16 +3464,16 @@ export function buildRealisticBudgie(ctx: BirdPlumageFactoryContext): SculptedBi
     span1: 0.042,
     span2: 0.041,
     chord: 0.053,
-    foldPitchX: 0.56,
-    foldTuckY: 0.22,
-    foldDropZ: 1.52,
+    foldPitchX: 0.44,
+    foldTuckY: 0.16,
+    foldDropZ: 1.44,
   };
   const leftWing = buildSculptedFlappingWing(ctx, -1, covertMat, secondaryMat, primaryMat, null, wingSpec);
-  leftWing.shoulder.position.set(-0.036, 0.041, 0.002);
+  leftWing.shoulder.position.set(-0.041, 0.043, 0.002);
   bodyPivot.add(leftWing.shoulder);
 
   const rightWing = buildSculptedFlappingWing(ctx, 1, covertMat, secondaryMat, primaryMat, null, wingSpec);
-  rightWing.shoulder.position.set(0.036, 0.041, 0.002);
+  rightWing.shoulder.position.set(0.041, 0.043, 0.002);
   bodyPivot.add(rightWing.shoulder);
 
   const tailRestRotX = -0.94;
@@ -3477,7 +3489,7 @@ export function buildRealisticBudgie(ctx: BirdPlumageFactoryContext): SculptedBi
   tailPivot.position.set(0, -0.068, -0.042);
   tailPivot.rotation.x = tailRestRotX;
   bodyPivot.add(tailPivot);
-  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.036, 0.041, 0.002, 0.92);
+  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.041, 0.044, 0.002, 0.9);
   addSculptedRumpAndVentBridge(ctx, bodyPivot, bodyMat, bodyMat, -0.062, -0.042, -0.58, 0.88);
 
   const headPivot = new THREE.Group();
@@ -3636,7 +3648,7 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
   const eyeRingMat = ctx.trackMat(new THREE.MeshStandardMaterial({ color: 0x86817a, roughness: 0.76 }));
 
   const restLegHeight = 0.05;
-  const legSpacingX = 0.021;
+  const legSpacingX = 0.026;
   const { leftLeg, rightLeg } = addRealisticAvianLegs(
     ctx,
     group,
@@ -3698,9 +3710,9 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
     span1: 0.045,
     span2: 0.044,
     chord: 0.057,
-    foldPitchX: 0.54,
-    foldTuckY: 0.22,
-    foldDropZ: 1.52,
+    foldPitchX: 0.42,
+    foldTuckY: 0.16,
+    foldDropZ: 1.44,
   };
   const leftWing = buildSculptedFlappingWing(
     ctx,
@@ -3711,7 +3723,7 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
     whiteMirrorMat,
     wingSpec,
   );
-  leftWing.shoulder.position.set(-0.039, 0.047, 0.002);
+  leftWing.shoulder.position.set(-0.044, 0.048, 0.002);
   bodyPivot.add(leftWing.shoulder);
 
   const rightWing = buildSculptedFlappingWing(
@@ -3723,7 +3735,7 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
     whiteMirrorMat,
     wingSpec,
   );
-  rightWing.shoulder.position.set(0.039, 0.047, 0.002);
+  rightWing.shoulder.position.set(0.044, 0.048, 0.002);
   bodyPivot.add(rightWing.shoulder);
 
   const tailRestRotX = -0.9;
@@ -3739,7 +3751,7 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
   tailPivot.position.set(0, -0.078, -0.044);
   tailPivot.rotation.x = tailRestRotX;
   bodyPivot.add(tailPivot);
-  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.039, 0.047, 0.002, 0.98);
+  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.044, 0.05, 0.002, 0.95);
   addSculptedRumpAndVentBridge(ctx, bodyPivot, covertMat, bodyMat, -0.072, -0.044, -0.56, 0.95);
 
   const headPivot = new THREE.Group();
