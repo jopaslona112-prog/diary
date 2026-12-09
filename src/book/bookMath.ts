@@ -336,6 +336,7 @@ export type ResponsiveCameraPresetKey =
   | 'garden'
   | 'window-right'
   | 'owl'
+  | 'bird'
   | 'moon'
   | 'snowglobe';
 
@@ -498,6 +499,7 @@ export function computeResponsiveCameraFrame(
     garden: 1.72,
     'window-right': 1.16,
     owl: 1.18,
+    bird: 1.24,
     moon: 1.12,
     snowglobe: 1.24,
   };
@@ -514,6 +516,7 @@ export function computeResponsiveCameraFrame(
     garden: [0.0, -0.34, 0.0],
     'window-right': [0.0, -0.05, 0.0],
     owl: [0.0, -0.04, 0.0],
+    bird: [0.0, -0.05, 0.0],
     moon: [0.0, 0.04, 0.0],
     snowglobe: [0.0, -0.04, 0.0],
   };

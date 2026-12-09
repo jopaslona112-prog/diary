@@ -121,6 +121,23 @@ import {
   type DeskGardenState,
   type GardenSlotIndex,
 } from './deskGardenMath';
+import { createWindowBirdRig, type CageInteractiveZone, type WindowBirdRig } from './windowBirdRig';
+import {
+  getWindowBirdMoodSummary,
+  loadWindowBirdCareState,
+  loadWindowBirdCovered,
+  loadWindowBirdSpecies,
+  saveWindowBirdCovered,
+  saveWindowBirdSpecies,
+  type WindowBirdCareAction,
+  type WindowBirdSpeciesId,
+} from './windowBirdMath';
+import { WinterGardenBirdAudio } from './winterGardenBirdAudio';
+import {
+  loadWindowBirdAudioEnabled,
+  saveWindowBirdAudioEnabled,
+  type WinterGardenBirdAudioState,
+} from './winterGardenBirdAudioMath';
 
 export type {
   CinemaTrackVariant,
@@ -131,6 +148,8 @@ export type {
   OrnamentKind,
   SnowfallAmbientState,
   SnowGlobeState,
+  WindowBirdSpeciesId,
+  WinterGardenBirdAudioState,
 };
 
 export type CameraPresetId =
@@ -145,6 +164,7 @@ export type CameraPresetId =
   | 'troy'
   | 'garden'
   | 'window-right'
+  | 'bird'
   | 'owl'
   | 'moon';
 export type LightingMoodId = 'lamp' | 'daylight' | 'twilight';
@@ -170,6 +190,11 @@ export interface BookSceneCallbacks {
   onSnowfallAmbientStateChange?: (state: SnowfallAmbientState) => void;
   onGardenPotSelect?: (slotIndex: GardenSlotIndex) => void;
   onStickBugPet?: (count: number, reaction: StickBugPetReactionKind) => void;
+  onWindowBirdClick?: () => void;
+  onWindowBirdDirectPet?: () => void;
+  onWindowBirdCoveredChange?: (covered: boolean) => void;
+  onWindowBirdAudioStateChange?: (state: WinterGardenBirdAudioState) => void;
+  onWindowBirdAudioPhrase?: (count: number, species: WindowBirdSpeciesId) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -278,6 +303,10 @@ const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; ta
     pos: [...RIGHT_WINDOW_BOUNDS.cameraPos],
     target: [...RIGHT_WINDOW_BOUNDS.cameraTarget],
   },
+  bird: {
+    pos: [4.9, 0.94, 0.18],
+    target: [5.96, 0.77, -1.24],
+  },
   owl: {
     pos: [...OWL_CAMERA_PRESET.pos],
     target: [...OWL_CAMERA_PRESET.target],
@@ -352,6 +381,11 @@ const LIGHTING_MOODS: Record<
 const _mouse = new THREE.Vector2();
 const _targetCamPos = new THREE.Vector3();
 const _targetControlsPos = new THREE.Vector3();
+const _birdNdcScratch = new THREE.Vector3();
+const _birdWorldCenterScratch = new THREE.Vector3();
+const _birdPetCamDir = new THREE.Vector3();
+const _birdPetPlane = new THREE.Plane();
+const _birdPetHitScratch = new THREE.Vector3();
 
 function detectSoftwareGl(): boolean {
   try {
@@ -381,10 +415,12 @@ export class BookScene {
   private livingMusic: LivingPagesMusicEngine;
   private troyAudio = new TroyBattleSpatialAudio();
   private snowfallAmbientAudio = new SnowfallAmbientAudio();
+  private winterGardenBirdAudio: WinterGardenBirdAudio;
   private userAudioEnabled = true;
   private readonly camRightVec = new THREE.Vector3();
   private lastTroyAudioState: TroyAudioProximityState = 'silent';
   private lastSnowfallAmbientState: SnowfallAmbientState = 'silent';
+  private lastBirdAudioState: WinterGardenBirdAudioState = 'silent';
   private lastOwlState: TwilightOwlState = 'away';
   private lastOwlIdleAttentive = false;
   private lastOwlWingFlapping = false;
@@ -408,6 +444,7 @@ export class BookScene {
   private windowRoomRig?: CozyWindowRoomRig;
   private troyRig?: TroyDioramaRig;
   private deskGardenRig?: DeskGardenRig;
+  private windowBirdRig?: WindowBirdRig;
   private weatherRig?: WeatherOverlayRig;
   private livingRig?: LivingPagesRig;
   private deskSnowGlobeRig?: DeskSnowGlobeRig;
@@ -417,6 +454,10 @@ export class BookScene {
   private hoveringSnowGlobe = false;
   private hoveringSanctuaryTarget = false;
   private hoveringGarden = false;
+  private hoveringWindowBird = false;
+  private hoveringWindowBirdRing = false;
+  private reducedMotionQuery: MediaQueryList | null = null;
+  private boundReducedMotionChange?: () => void;
   private ornamentBrushKind: OrnamentKind = 'bauble';
   private ornamentBrushColor: string = ORNAMENT_PALETTE[0].hex;
   private ornamentToolMode: 'place' | 'remove' = 'place';
@@ -453,6 +494,13 @@ export class BookScene {
   private hoveringMoon = false;
   private hoveringSpotify = false;
   private hoveringVinyl = false;
+  private hoveringWindowBirdDirect = false;
+  private pettingBird = false;
+  private pettingPointerId = -1;
+  private pettingDragMoved = 0;
+  private pettingLastClientX = 0;
+  private pettingLastClientY = 0;
+  private pettingLastWorldPt = new THREE.Vector3();
   private activeTouchPts = new Map<number, TouchPoint2D>();
   private hadMultiTouch = false;
 
@@ -489,6 +537,17 @@ export class BookScene {
     );
     this.livingMusic.setOnStepScheduled((count, mode) => {
       this.callbacks.onLivingMusicStep?.(count, mode);
+    });
+    const initialWindowBirdSpecies = loadWindowBirdSpecies();
+    const initialWindowBirdAudioEnabled = loadWindowBirdAudioEnabled();
+    const initialWindowBirdCovered = loadWindowBirdCovered();
+    this.winterGardenBirdAudio = new WinterGardenBirdAudio(
+      initialWindowBirdSpecies,
+      initialWindowBirdAudioEnabled,
+      initialWindowBirdCovered,
+    );
+    this.winterGardenBirdAudio.setOnPhraseScheduled((count, species) => {
+      this.callbacks.onWindowBirdAudioPhrase?.(count, species);
     });
     this.isSoftwareGl = detectSoftwareGl();
     this.currentSpread = clampSpread(initialSpread, initialLeaves.length);
@@ -629,7 +688,7 @@ export class BookScene {
     };
 
     window.addEventListener('resize', this.boundResize);
-    this.renderer.domElement.addEventListener('pointerdown', this.boundPointerDown);
+    this.renderer.domElement.addEventListener('pointerdown', this.boundPointerDown, { capture: true });
     this.renderer.domElement.addEventListener('pointerup', this.boundPointerUp);
     this.renderer.domElement.addEventListener('pointercancel', this.boundPointerCancel);
     this.renderer.domElement.addEventListener('pointermove', this.boundPointerMove);
@@ -797,6 +856,34 @@ export class BookScene {
     floorMesh.rotation.x = -Math.PI / 2;
     floorMesh.position.set(0.0, -1.04, 2.6);
     this.scene.add(floorMesh);
+
+    // 1a-iii. Interactive floor-standing domed bronze & walnut birdcage between the desk and right window
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const initialBirdCovered = loadWindowBirdCovered();
+    const initialBirdMood = getWindowBirdMoodSummary(loadWindowBirdCareState(), initialBirdCovered);
+    const windowBirdRig = createWindowBirdRig({
+      initialSpecies: loadWindowBirdSpecies(),
+      initialCovered: initialBirdCovered,
+      initialSeedFillLevel: initialBirdMood.seedFillLevel,
+      initialWaterSparkle: initialBirdMood.waterSparkle,
+      maxAnisotropy: this.maxAnisotropy,
+      reducedMotion: prefersReducedMotion,
+    });
+    this.scene.add(windowBirdRig.root);
+    this.windowBirdRig = windowBirdRig;
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.reducedMotionQuery = mq;
+      this.boundReducedMotionChange = () => {
+        this.windowBirdRig?.setReducedMotion(mq.matches);
+        this.requestRender();
+      };
+      mq.addEventListener?.('change', this.boundReducedMotionChange);
+    }
 
     // 1b. Cozy warm-lit interior study room wall, recessed wooden window, falling snow & floating dust motes
     const windowRoomRig = createCozyWindowRoom(
@@ -1633,6 +1720,8 @@ export class BookScene {
 
     // Pause desk-specific audio cleanly when stepping into the quiet winter alcove
     this.troyAudio.setEnabled(false);
+    this.winterGardenBirdAudio.setSnowGlobeOpen(true);
+    this.emitWindowBirdAudioState('silent');
     this.snowfallAmbientAudio.setSnowfallEnabled(this.snowGlobeState.snowfallEnabled);
     this.emitSnowfallAmbientState(this.snowfallAmbientAudio.setSnowGlobeOpen(true));
 
@@ -1695,6 +1784,7 @@ export class BookScene {
     this.deskSnowGlobeRig?.syncState(this.snowGlobeState);
     this.deskSnowGlobeRig?.triggerShake(0.9);
     this.troyAudio.setEnabled(this.userAudioEnabled);
+    this.winterGardenBirdAudio.setSnowGlobeOpen(false);
     this.syncTroySpatialAudio();
     this.audio.playGlobePortal(false);
     this.callbacks.onSnowGlobeModeChange?.(false);
@@ -1804,6 +1894,69 @@ export class BookScene {
     this.requestRender();
   }
 
+  public setWindowBirdSpecies(species: WindowBirdSpeciesId): void {
+    saveWindowBirdSpecies(species);
+    this.windowBirdRig?.setSpecies(species);
+    this.audio.unlock();
+    this.winterGardenBirdAudio.setSpecies(species, true);
+    this.requestRender();
+  }
+
+  public setWindowBirdAudioEnabled(enabled: boolean): void {
+    saveWindowBirdAudioEnabled(enabled);
+    if (enabled) {
+      this.audio.unlock();
+    }
+    this.winterGardenBirdAudio.setBirdSongEnabled(enabled);
+    if (!enabled) {
+      this.emitWindowBirdAudioState('silent');
+    }
+    this.requestRender();
+  }
+
+  public setWindowBirdCovered(covered: boolean): void {
+    saveWindowBirdCovered(covered);
+    this.audio.unlock();
+    this.audio.playCurtainSwish();
+    this.windowBirdRig?.setCovered(covered);
+    this.winterGardenBirdAudio.setCageCovered(covered);
+    if (covered) {
+      this.emitWindowBirdAudioState('silent');
+    }
+    this.callbacks.onWindowBirdCoveredChange?.(covered);
+    this.requestRender();
+  }
+
+  public toggleWindowBirdCovered(): boolean {
+    const nextCovered = !(this.windowBirdRig?.getCovered() ?? loadWindowBirdCovered());
+    this.setWindowBirdCovered(nextCovered);
+    return nextCovered;
+  }
+
+  public performWindowBirdCare(
+    action: WindowBirdCareAction,
+    seedFillLevel: number,
+    waterSparkle: number,
+  ): void {
+    this.windowBirdRig?.setCareVisuals(seedFillLevel, waterSparkle);
+    this.windowBirdRig?.triggerCareAction(action);
+    this.audio.unlock();
+    this.winterGardenBirdAudio.triggerCareChirp();
+    this.requestRender();
+  }
+
+  public syncWindowBirdCareVisuals(seedFillLevel: number, waterSparkle: number): void {
+    this.windowBirdRig?.setCareVisuals(seedFillLevel, waterSparkle);
+    this.requestRender();
+  }
+
+  public triggerWindowBirdFlight(): void {
+    this.windowBirdRig?.triggerFlight();
+    this.audio.unlock();
+    this.winterGardenBirdAudio.triggerCareChirp();
+    this.requestRender();
+  }
+
   public setBloodMoon(active: boolean): void {
     const next = resolveBloodMoonForMood(this.activeLightingMood, active);
     const changed = next !== this.bloodMoonActive;
@@ -1853,6 +2006,7 @@ export class BookScene {
     this.audio.setEnabled(enabled);
     this.livingMusic.setAudioEnabled(enabled);
     this.troyAudio.setEnabled(this.snowGlobeOpen ? false : enabled);
+    this.winterGardenBirdAudio.setAudioEnabled(enabled);
     if (enabled && unlockNow) {
       this.audio.unlock();
     }
@@ -1865,6 +2019,7 @@ export class BookScene {
     this.audio.setVolume(volume);
     this.livingMusic.setVolume(volume);
     this.troyAudio.setVolume(volume);
+    this.winterGardenBirdAudio.setVolume(volume);
     this.emitSnowfallAmbientState(this.snowfallAmbientAudio.setVolume(volume));
     this.syncTroySpatialAudio();
     this.requestRender();
@@ -1939,6 +2094,13 @@ export class BookScene {
     this.requestRender();
   }
 
+  private emitWindowBirdAudioState(state: WinterGardenBirdAudioState): void {
+    if (state !== this.lastBirdAudioState) {
+      this.lastBirdAudioState = state;
+      this.callbacks.onWindowBirdAudioStateChange?.(state);
+    }
+  }
+
   private syncTroySpatialAudio(): void {
     if (!this.troyRig) return;
     this.camera.updateMatrixWorld();
@@ -1953,6 +2115,24 @@ export class BookScene {
       this.lastTroyAudioState = audioParams.state;
       this.callbacks.onTroyAudioStateChange?.(audioParams.state);
     }
+  }
+
+  private syncWinterGardenBirdAudio(dt: number): void {
+    this.camera.updateMatrixWorld();
+    this.camRightVec.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const birdState = this.winterGardenBirdAudio.update({
+      ctx: this.audio.getContext(),
+      dt,
+      elapsedSec: this.elapsedSec,
+      cameraPreset: this.activeCameraPreset,
+      cameraPos: this.camera.position,
+      cameraRight: this.camRightVec,
+      pageAlive: this.pageAlive,
+    });
+    this.emitWindowBirdAudioState(birdState);
+    this.windowBirdRig?.setSingingIntensity(
+      this.winterGardenBirdAudio.getSingingIntensity(this.elapsedSec),
+    );
   }
 
   public setCurtainsClosed(closed: boolean): void {
@@ -2053,11 +2233,69 @@ export class BookScene {
       this.activeTouchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (this.activeTouchPts.size >= 2) {
         this.hadMultiTouch = true;
+        if (this.pettingBird) {
+          this.pettingBird = false;
+          this.pettingPointerId = -1;
+          this.controls.enabled = true;
+          this.windowBirdRig?.endBirdStroke();
+        }
+        return;
+      }
+    }
+
+    // Begin direct 3D bird stroking when pressing directly on the uncovered perched bird
+    // (capture-phase disables OrbitControls before OrbitControls starts a camera rotation!).
+    if (
+      !this.snowGlobeOpen &&
+      this.windowBirdRig &&
+      !this.windowBirdRig.getCovered() &&
+      (e.pointerType !== 'mouse' || e.button === 0)
+    ) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      _mouse.x = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
+      _mouse.y = -((e.clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
+      this.raycaster.setFromCamera(_mouse, this.camera);
+
+      const hitRing =
+        this.raycaster.intersectObject(this.windowBirdRig.ringHitProxy, false).length > 0;
+      const hitBook = this.raycaster.intersectObjects(this.hitMeshes, false).length > 0;
+      if (!hitRing && !hitBook) {
+        const birdHits = this.raycaster.intersectObject(this.windowBirdRig.birdHitProxy, false);
+        if (birdHits.length > 0) {
+          this.pettingBird = true;
+          this.pettingPointerId = e.pointerId;
+          this.pettingDragMoved = 0;
+          this.pettingLastClientX = e.clientX;
+          this.pettingLastClientY = e.clientY;
+          this.pettingLastWorldPt.copy(birdHits[0].point);
+          this.controls.enabled = false;
+          this.cameraTransitionActive = false;
+
+          // Build a camera-facing stroke plane through the bird's center for silky drag tracking
+          this.windowBirdRig.getBirdWorldCenter(_birdWorldCenterScratch);
+          this.camera.getWorldDirection(_birdPetCamDir).negate();
+          _birdPetPlane.setFromNormalAndCoplanarPoint(_birdPetCamDir, _birdWorldCenterScratch);
+
+          const res = this.windowBirdRig.strokeBird(birdHits[0].point, 0.04);
+          if (res.awardedCareCredit) {
+            this.callbacks.onWindowBirdDirectPet?.();
+          }
+          this.renderer.domElement.style.cursor = 'grabbing';
+          this.requestRender();
+        }
       }
     }
   }
 
   private handlePointerCancel(e: PointerEvent): void {
+    if (this.pettingBird && e.pointerId === this.pettingPointerId) {
+      this.pettingBird = false;
+      this.pettingPointerId = -1;
+      this.controls.enabled = true;
+      this.windowBirdRig?.endBirdStroke();
+      this.renderer.domElement.style.cursor = 'grab';
+      this.requestRender();
+    }
     if (e.pointerType === 'touch') {
       this.activeTouchPts.delete(e.pointerId);
       if (this.activeTouchPts.size === 0) {
@@ -2067,6 +2305,36 @@ export class BookScene {
   }
 
   private handlePointerUp(e: PointerEvent): void {
+    const maxTapMove = e.pointerType === 'touch' ? 14 : 8;
+    if (this.pettingBird && e.pointerId === this.pettingPointerId) {
+      const wasQuickTap = this.pettingDragMoved <= maxTapMove;
+      this.pettingBird = false;
+      this.pettingPointerId = -1;
+      this.controls.enabled = true;
+      this.windowBirdRig?.endBirdStroke();
+      this.renderer.domElement.style.cursor = this.hoveringWindowBirdDirect ? 'pointer' : 'grab';
+
+      if (e.pointerType === 'touch') {
+        this.activeTouchPts.delete(e.pointerId);
+        if (this.activeTouchPts.size === 0) {
+          this.hadMultiTouch = false;
+        }
+      }
+
+      if (wasQuickTap) {
+        if (this.activeCameraPreset === 'bird') {
+          // Close-up tap directly on the bird gives an affectionate scritch + care credit
+          this.windowBirdRig?.triggerCareAction('pet');
+          this.callbacks.onWindowBirdDirectPet?.();
+        } else {
+          // Distant tap opens the «Птица у окна» panel seamlessly
+          this.callbacks.onWindowBirdClick?.();
+        }
+      }
+      this.requestRender();
+      return;
+    }
+
     if (e.pointerType === 'touch') {
       this.activeTouchPts.delete(e.pointerId);
       if (this.hadMultiTouch) {
@@ -2079,7 +2347,6 @@ export class BookScene {
 
     const dx = e.clientX - this.pointerDownPos.x;
     const dy = e.clientY - this.pointerDownPos.y;
-    const maxTapMove = e.pointerType === 'touch' ? 14 : 8;
     if (Math.hypot(dx, dy) > maxTapMove) return;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -2282,6 +2549,52 @@ export class BookScene {
 
     const hits = this.raycaster.intersectObjects(this.hitMeshes, false);
     if (hits.length === 0) {
+      // Clicking or tapping the top hanging bronze ring directly toggles the velvet night cover open/closed
+      if (
+        this.windowBirdRig &&
+        this.raycaster.intersectObject(this.windowBirdRig.ringHitProxy, false).length > 0
+      ) {
+        this.toggleWindowBirdCovered();
+        return;
+      }
+      // When zoomed in on the uncovered cage, clicking interior features (swing, tray floor, perch,
+      // seed/water bowls, or ajar door) directly commands the bird or nudges the door!
+      if (
+        this.windowBirdRig &&
+        !this.windowBirdRig.getCovered() &&
+        (this.activeCameraPreset === 'bird' || this.activeCameraPreset === 'window-right')
+      ) {
+        const zoneHits = this.raycaster.intersectObjects(
+          this.windowBirdRig.cageZoneHitProxies,
+          false,
+        );
+        if (zoneHits.length > 0) {
+          const zone = zoneHits[0].object.userData.cageZone as CageInteractiveZone | undefined;
+          if (zone && this.windowBirdRig.interactWithCageZone(zone, zoneHits[0].point)) {
+            this.audio.unlock();
+            if (zone === 'seed-bowl' || zone === 'water-bowl' || zone === 'swing') {
+              this.winterGardenBirdAudio.triggerCareChirp();
+            }
+            this.requestRender();
+            return;
+          }
+        }
+      }
+      // Clicking or tapping the floor-standing birdcage opens the «Птица у окна» panel
+      if (
+        this.windowBirdRig &&
+        this.raycaster.intersectObject(this.windowBirdRig.hitProxy, false).length > 0
+      ) {
+        if (this.activeCameraPreset === 'bird' && !this.windowBirdRig.getCovered()) {
+          // Already zoomed into the uncovered cage: keep HUD open and gently prompt a lively hop/flight!
+          this.windowBirdRig.triggerFlight();
+          this.requestRender();
+          return;
+        }
+        this.callbacks.onWindowBirdClick?.();
+        this.requestRender();
+        return;
+      }
       // Clicking or tapping directly on either draped curtain smoothly opens or closes them
       if (
         this.windowRoomRig &&
@@ -2391,6 +2704,49 @@ export class BookScene {
   }
 
   private handlePointerMove(e: PointerEvent): void {
+    // Active direct 3D stroking of the perched bird (works smoothly for both mouse & touch!)
+    if (this.pettingBird && e.pointerId === this.pettingPointerId && this.windowBirdRig) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      _mouse.x = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
+      _mouse.y = -((e.clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
+      this.raycaster.setFromCamera(_mouse, this.camera);
+
+      const dxPx = e.clientX - this.pettingLastClientX;
+      const dyPx = e.clientY - this.pettingLastClientY;
+      this.pettingDragMoved += Math.hypot(dxPx, dyPx);
+      this.pettingLastClientX = e.clientX;
+      this.pettingLastClientY = e.clientY;
+
+      let gotPoint = false;
+      const directHits = this.raycaster.intersectObject(this.windowBirdRig.birdHitProxy, false);
+      if (directHits.length > 0) {
+        _birdPetHitScratch.copy(directHits[0].point);
+        gotPoint = true;
+      } else if (this.raycaster.ray.intersectPlane(_birdPetPlane, _birdPetHitScratch)) {
+        // Clamp softly around bird center so sweeping slightly off-edge keeps stroking responsive
+        this.windowBirdRig.getBirdWorldCenter(_birdWorldCenterScratch);
+        const offsetLen = _birdPetHitScratch.distanceTo(_birdWorldCenterScratch);
+        if (offsetLen > 0.42) {
+          _birdPetHitScratch
+            .sub(_birdWorldCenterScratch)
+            .multiplyScalar(0.42 / offsetLen)
+            .add(_birdWorldCenterScratch);
+        }
+        gotPoint = true;
+      }
+
+      if (gotPoint) {
+        const deltaDist = Math.min(0.35, _birdPetHitScratch.distanceTo(this.pettingLastWorldPt));
+        this.pettingLastWorldPt.copy(_birdPetHitScratch);
+        const res = this.windowBirdRig.strokeBird(_birdPetHitScratch, deltaDist);
+        if (res.awardedCareCredit) {
+          this.callbacks.onWindowBirdDirectPet?.();
+        }
+        this.requestRender();
+      }
+      return;
+    }
+
     // Support smooth two-finger twist rotation alongside OrbitControls' two-finger pan & pinch zoom
     if (e.pointerType === 'touch') {
       if (this.activeTouchPts.has(e.pointerId)) {
@@ -2600,6 +2956,71 @@ export class BookScene {
     );
     this.windowRoomRig?.setMoonHovered(overMoon);
 
+    const overWindowBirdRing = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        !overOwl &&
+        !overMoon &&
+        hits.length === 0 &&
+        this.windowBirdRig &&
+        this.raycaster.intersectObject(this.windowBirdRig.ringHitProxy, false).length > 0,
+    );
+    this.windowBirdRig?.setRingHovered(overWindowBirdRing);
+
+    const overWindowBirdDirect = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        !overOwl &&
+        !overMoon &&
+        !overWindowBirdRing &&
+        hits.length === 0 &&
+        this.windowBirdRig &&
+        !this.windowBirdRig.getCovered() &&
+        this.raycaster.intersectObject(this.windowBirdRig.birdHitProxy, false).length > 0,
+    );
+    this.windowBirdRig?.setBirdHovered(overWindowBirdDirect);
+
+    const overWindowBird = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        !overOwl &&
+        !overMoon &&
+        !overWindowBirdRing &&
+        hits.length === 0 &&
+        this.windowBirdRig &&
+        (overWindowBirdDirect ||
+          this.raycaster.intersectObject(this.windowBirdRig.hitProxy, false).length > 0),
+    );
+    this.windowBirdRig?.setHovered(overWindowBird);
+
+    // Subtle live avian cursor curiosity tracking whenever pointer moves near the uncovered cage
+    if (this.windowBirdRig) {
+      if (!this.windowBirdRig.getCovered()) {
+        this.windowBirdRig.getBirdWorldCenter(_birdNdcScratch);
+        _birdNdcScratch.project(this.camera);
+        const dxNdc = _mouse.x - _birdNdcScratch.x;
+        const dyNdc = _mouse.y - _birdNdcScratch.y;
+        const nearBird = overWindowBird || Math.hypot(dxNdc, dyNdc) < 0.52;
+        if (nearBird) {
+          this.windowBirdRig.setBirdCursorLook(
+            Math.max(-1, Math.min(1, dxNdc / 0.42)),
+            Math.max(-1, Math.min(1, dyNdc / 0.36)),
+            true,
+          );
+        } else {
+          this.windowBirdRig.setBirdCursorLook(0, 0, false);
+        }
+      } else {
+        this.windowBirdRig.setBirdCursorLook(0, 0, false);
+      }
+    }
+
     const rightWindowHits =
       !overPlush &&
       !overFrame &&
@@ -2607,6 +3028,8 @@ export class BookScene {
       !overCurtain &&
       !overOwl &&
       !overMoon &&
+      !overWindowBirdRing &&
+      !overWindowBird &&
       hits.length === 0 &&
       this.windowRoomRig
         ? this.raycaster.intersectObject(this.windowRoomRig.rightWindowHitProxy, false)
@@ -2636,6 +3059,9 @@ export class BookScene {
       overCurtain !== this.hoveringCurtain ||
       overOwl !== this.hoveringOwl ||
       overMoon !== this.hoveringMoon ||
+      overWindowBirdRing !== this.hoveringWindowBirdRing ||
+      overWindowBird !== this.hoveringWindowBird ||
+      overWindowBirdDirect !== this.hoveringWindowBirdDirect ||
       overRightWindow !== this.hoveringRightWindow
     ) {
       if (
@@ -2656,6 +3082,9 @@ export class BookScene {
       this.hoveringCurtain = overCurtain;
       this.hoveringOwl = overOwl;
       this.hoveringMoon = overMoon;
+      this.hoveringWindowBirdRing = overWindowBirdRing;
+      this.hoveringWindowBird = overWindowBird;
+      this.hoveringWindowBirdDirect = overWindowBirdDirect;
       this.hoveringRightWindow = overRightWindow;
       this.renderer.domElement.style.cursor =
         nextHovered >= 0 ||
@@ -2669,6 +3098,8 @@ export class BookScene {
         overCurtain ||
         overOwl ||
         overMoon ||
+        overWindowBirdRing ||
+        overWindowBird ||
         overRightWindow
           ? 'pointer'
           : 'grab';
@@ -2857,6 +3288,7 @@ export class BookScene {
       }
       this.troyRig?.update(this.elapsedSec, dt);
       this.deskGardenRig?.update(dt, this.elapsedSec);
+      this.windowBirdRig?.update(dt);
       this.weatherRig?.update(dt, this.elapsedSec);
       this.deskSnowGlobeRig?.update(dt, this.elapsedSec);
 
@@ -2935,8 +3367,9 @@ export class BookScene {
       anyActive = true;
     }
 
-    // 6. Update spatialized miniature battle audio inside the Troy diorama
+    // 6. Update spatialized miniature battle audio & winter garden birdsong synchronized with the cage bird
     this.syncTroySpatialAudio();
+    this.syncWinterGardenBirdAudio(dt);
 
     // 7. Complete any smooth fade-out tail of the snow globe ambient wind after exiting
     if (this.snowfallAmbientAudio.isFadingOrActive()) {
@@ -3036,7 +3469,7 @@ export class BookScene {
     window.clearTimeout(this.frameId);
 
     window.removeEventListener('resize', this.boundResize);
-    this.renderer.domElement.removeEventListener('pointerdown', this.boundPointerDown);
+    this.renderer.domElement.removeEventListener('pointerdown', this.boundPointerDown, { capture: true });
     this.renderer.domElement.removeEventListener('pointerup', this.boundPointerUp);
     this.renderer.domElement.removeEventListener('pointercancel', this.boundPointerCancel);
     this.renderer.domElement.removeEventListener('pointermove', this.boundPointerMove);
@@ -3047,6 +3480,7 @@ export class BookScene {
     this.livingMusic.dispose();
     this.troyAudio.dispose();
     this.snowfallAmbientAudio.dispose();
+    this.winterGardenBirdAudio.dispose();
     this.audio.dispose();
 
     this.leaves.forEach((leaf) => {
@@ -3056,7 +3490,11 @@ export class BookScene {
     this.photoFrameRig?.disposables.forEach((d) => d.dispose());
     this.windowRoomRig?.disposables.forEach((d) => d.dispose());
     this.troyRig?.disposables.forEach((d) => d.dispose());
+    if (this.reducedMotionQuery && this.boundReducedMotionChange) {
+      this.reducedMotionQuery.removeEventListener?.('change', this.boundReducedMotionChange);
+    }
     this.deskGardenRig?.dispose();
+    this.windowBirdRig?.dispose();
     this.weatherRig?.disposables.forEach((d) => d.dispose());
     this.livingRig?.disposables.forEach((d) => d.dispose());
     this.deskSnowGlobeRig?.dispose();

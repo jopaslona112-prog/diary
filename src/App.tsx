@@ -10,6 +10,7 @@ import {
   type TroyAudioProximityState,
   type TwilightOwlState,
   type WeatherOverlayMode,
+  type WinterGardenBirdAudioState,
 } from './book/BookScene';
 import { buildSpreadMetas, INITIAL_LEAVES, type BookLeafSpec } from './book/bookData';
 import { isPortraitMobileViewport } from './book/bookMath';
@@ -23,6 +24,20 @@ import { AddContentModal } from './components/AddContentModal';
 import { ControlDock } from './components/ControlDock';
 import { DeskGardenHud } from './components/DeskGardenHud';
 import { SnowGlobeStudioHud } from './components/SnowGlobeStudioHud';
+import { WindowBirdHud } from './components/WindowBirdHud';
+import {
+  applyWindowBirdCareAction,
+  decayWindowBirdCareState,
+  getWindowBirdMoodSummary,
+  loadWindowBirdCareState,
+  loadWindowBirdCovered,
+  loadWindowBirdSpecies,
+  saveWindowBirdCareState,
+  type WindowBirdCareAction,
+  type WindowBirdCareState,
+  type WindowBirdSpeciesId,
+} from './book/windowBirdMath';
+import { loadWindowBirdAudioEnabled } from './book/winterGardenBirdAudioMath';
 import {
   loadDeskGardenState,
   setDeskGardenStickBugEnabled,
@@ -141,6 +156,24 @@ export default function App() {
   const [stickBugReaction, setStickBugReaction] = useState<string>('idle');
   const [stickBugCaption, setStickBugCaption] = useState<string | null>(null);
   const stickBugCaptionTimerRef = useRef<number | null>(null);
+  const [windowBirdSpecies, setWindowBirdSpecies] = useState<WindowBirdSpeciesId>(() =>
+    loadWindowBirdSpecies(),
+  );
+  const [windowBirdAudioEnabled, setWindowBirdAudioEnabled] = useState<boolean>(() =>
+    loadWindowBirdAudioEnabled(),
+  );
+  const [windowBirdCovered, setWindowBirdCovered] = useState<boolean>(() =>
+    loadWindowBirdCovered(),
+  );
+  const [windowBirdCare, setWindowBirdCare] = useState<WindowBirdCareState>(() =>
+    loadWindowBirdCareState(),
+  );
+  const [birdAudioState, setBirdAudioState] = useState<WinterGardenBirdAudioState>('silent');
+  const [birdPhraseCount, setBirdPhraseCount] = useState<number>(0);
+  const [birdAudioSpecies, setBirdAudioSpecies] = useState<WindowBirdSpeciesId>(() =>
+    loadWindowBirdSpecies(),
+  );
+  const [windowBirdPanelOpen, setWindowBirdPanelOpen] = useState<boolean>(false);
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -228,6 +261,9 @@ export default function App() {
       },
       onSnowGlobeModeChange: (open) => {
         setSnowGlobeOpen(open);
+        if (open) {
+          setWindowBirdPanelOpen(false);
+        }
       },
       onSnowGlobeStateChange: (nextState) => {
         setSnowGlobeState(nextState);
@@ -241,6 +277,7 @@ export default function App() {
       onGardenPotSelect: (slotIndex) => {
         setSelectedGardenSlot(slotIndex);
         setGardenPanelOpen(true);
+        setWindowBirdPanelOpen(false);
         setGardenPotClickSeq((n) => n + 1);
       },
       onStickBugPet: (count, reaction) => {
@@ -254,6 +291,30 @@ export default function App() {
           setStickBugCaption(null);
           stickBugCaptionTimerRef.current = null;
         }, 2500);
+      },
+      onWindowBirdClick: () => {
+        setGardenPanelOpen(false);
+        sceneRef.current?.setSelectedGardenSlot(null);
+        setWindowBirdPanelOpen((prev) => !prev);
+      },
+      onWindowBirdDirectPet: () => {
+        setWindowBirdCare((prev) => {
+          const next = applyWindowBirdCareAction(prev, 'pet');
+          saveWindowBirdCareState(next);
+          const mood = getWindowBirdMoodSummary(next, false);
+          sceneRef.current?.syncWindowBirdCareVisuals(mood.seedFillLevel, mood.waterSparkle);
+          return next;
+        });
+      },
+      onWindowBirdCoveredChange: (covered) => {
+        setWindowBirdCovered(covered);
+      },
+      onWindowBirdAudioStateChange: (state) => {
+        setBirdAudioState(state);
+      },
+      onWindowBirdAudioPhrase: (count, species) => {
+        setBirdPhraseCount(count);
+        setBirdAudioSpecies(species);
       },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
@@ -347,6 +408,7 @@ export default function App() {
   }, []);
 
   const handleOpenGardenPanel = useCallback(() => {
+    setWindowBirdPanelOpen(false);
     setGardenPanelOpen(true);
     sceneRef.current?.setSelectedGardenSlot(selectedGardenSlot);
   }, [selectedGardenSlot]);
@@ -355,6 +417,71 @@ export default function App() {
     setGardenPanelOpen(false);
     sceneRef.current?.setSelectedGardenSlot(null);
   }, []);
+
+  const handleSelectWindowBirdSpecies = useCallback((species: WindowBirdSpeciesId) => {
+    setWindowBirdSpecies(species);
+    setBirdAudioSpecies(species);
+    sceneRef.current?.setWindowBirdSpecies(species);
+  }, []);
+
+  const handleToggleWindowBirdAudio = useCallback(() => {
+    setWindowBirdAudioEnabled((prev) => {
+      const next = !prev;
+      sceneRef.current?.setWindowBirdAudioEnabled(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleWindowBirdCover = useCallback(() => {
+    setWindowBirdCovered((prev) => {
+      const next = !prev;
+      sceneRef.current?.setWindowBirdCovered(next);
+      return next;
+    });
+  }, []);
+
+  const handleWindowBirdCareAction = useCallback(
+    (action: WindowBirdCareAction) => {
+      if (windowBirdCovered) return;
+      setWindowBirdCare((prev) => {
+        const next = applyWindowBirdCareAction(prev, action);
+        saveWindowBirdCareState(next);
+        const mood = getWindowBirdMoodSummary(next, false);
+        sceneRef.current?.performWindowBirdCare(action, mood.seedFillLevel, mood.waterSparkle);
+        return next;
+      });
+    },
+    [windowBirdCovered],
+  );
+
+  // Ultra-gentle background care drift while the bird is awake
+  useEffect(() => {
+    if (windowBirdCovered) return;
+    const intervalId = window.setInterval(() => {
+      setWindowBirdCare((prev) => {
+        const next = decayWindowBirdCareState(prev, 60, false);
+        if (next === prev) return prev;
+        saveWindowBirdCareState(next);
+        const mood = getWindowBirdMoodSummary(next, false);
+        sceneRef.current?.syncWindowBirdCareVisuals(mood.seedFillLevel, mood.waterSparkle);
+        return next;
+      });
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [windowBirdCovered]);
+
+  const handleCloseWindowBirdPanel = useCallback(() => {
+    setWindowBirdPanelOpen(false);
+  }, []);
+
+  const handleFocusWindowBird = useCallback(() => {
+    handleCameraPreset('bird');
+  }, [handleCameraPreset]);
+
+  const handleTriggerWindowBirdFlight = useCallback(() => {
+    if (windowBirdCovered) return;
+    sceneRef.current?.triggerWindowBirdFlight();
+  }, [windowBirdCovered]);
 
   const handleLightingMood = useCallback((mood: LightingMoodId) => {
     setLightingMood(mood);
@@ -703,6 +830,12 @@ export default function App() {
         return;
       }
 
+      if (e.key === 'Escape' && windowBirdPanelOpen) {
+        e.preventDefault();
+        setWindowBirdPanelOpen(false);
+        return;
+      }
+
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
         sceneRef.current?.nextSpread();
@@ -733,6 +866,8 @@ export default function App() {
         handleCameraPreset('owl');
       } else if (e.key === '9') {
         handleCameraPreset('moon');
+      } else if (e.key === '0') {
+        handleCameraPreset('bird');
       } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
         handleToggleCurtains();
       } else if (e.key === 'w' || e.key === 'W' || e.key === 'ц' || e.key === 'Ц') {
@@ -758,6 +893,7 @@ export default function App() {
     handleTogglePageAlive,
     leaves.length,
     snowGlobeOpen,
+    windowBirdPanelOpen,
   ]);
 
   return (
@@ -810,6 +946,16 @@ export default function App() {
       data-garden-stickbug={deskGardenState.stickBugEnabled ? 'on' : 'off'}
       data-stickbug-pets={stickBugPetCount}
       data-stickbug-reaction={stickBugReaction}
+      data-window-bird={windowBirdSpecies}
+      data-window-bird-open={String(windowBirdPanelOpen)}
+      data-window-bird-covered={String(windowBirdCovered)}
+      data-window-bird-feeds={windowBirdCare.feedCount}
+      data-window-bird-pets={windowBirdCare.petCount}
+      data-window-bird-cares={windowBirdCare.careCount}
+      data-bird-audio={birdAudioState}
+      data-bird-audio-enabled={String(windowBirdAudioEnabled)}
+      data-bird-audio-species={birdAudioSpecies}
+      data-bird-phrase-count={birdPhraseCount}
       data-hud-collapsed={String(hudCollapsed)}
     >
       {/* Dedicated isolated WebGL canvas mount */}
@@ -935,6 +1081,24 @@ export default function App() {
           onToggleStickBug={handleToggleStickBug}
           onOpen={handleOpenGardenPanel}
           onClose={handleCloseGardenPanel}
+        />
+      )}
+
+      {/* Contextual Window Bird Species & Care Panel (opened by clicking/tapping the 3D birdcage) */}
+      {!snowGlobeOpen && !hudCollapsed && (
+        <WindowBirdHud
+          open={windowBirdPanelOpen}
+          species={windowBirdSpecies}
+          birdSongEnabled={windowBirdAudioEnabled}
+          cageCovered={windowBirdCovered}
+          careState={windowBirdCare}
+          onSelectSpecies={handleSelectWindowBirdSpecies}
+          onToggleBirdSong={handleToggleWindowBirdAudio}
+          onToggleCageCover={handleToggleWindowBirdCover}
+          onCareAction={handleWindowBirdCareAction}
+          onTriggerFlight={handleTriggerWindowBirdFlight}
+          onFocusBird={handleFocusWindowBird}
+          onClose={handleCloseWindowBirdPanel}
         />
       )}
 
