@@ -7,7 +7,13 @@ import {
   SHARED_EXTERIOR_PALETTE,
   type HarmonizedExteriorMood,
 } from './windowHarmonyMath';
-import { EXTERIOR_LEDGE_LAYOUT, evaluateUnderWindowSnowBankY } from './windowSnowMath';
+import {
+  BUILDING_EXTERIOR_CORNER,
+  EXTERIOR_LEDGE_LAYOUT,
+  computeCourtyardGroundBounds,
+  evaluateCornerSafeSnowBankY,
+  evaluateCourtyardGroundOffsetY,
+} from './windowSnowMath';
 import { createTwilightOwlRig } from './twilightOwl';
 import {
   STREETLAMP_LAYOUT,
@@ -18,6 +24,7 @@ import {
 import { createTwilightMoonRig } from './twilightMoon';
 import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 import { createTwilightStarsRig } from './twilightStars';
+import { createWindowParallaxMaterial } from './windowParallaxShader';
 
 export type ExteriorLightingMood = HarmonizedExteriorMood;
 
@@ -29,6 +36,7 @@ export interface ExteriorDioramaRig {
   setBloodMoon: (active: boolean) => void;
   setMoonHovered: (hovered: boolean) => void;
   setPixelRatio: (pixelRatio: number) => void;
+  setParallaxShift: (nx: number, ny: number) => void;
   update: (elapsedSec: number, dt?: number, idleDt?: number) => void;
   getOwlState: () => TwilightOwlState;
   setOwlHover: (
@@ -229,58 +237,30 @@ function createCourtyardSnowGroundTexture(anisotropy: number): THREE.CanvasTextu
 function createFeatheredVistaTexture(
   anisotropy: number,
   onReady?: () => void,
+  isSoftwareGl: boolean = false,
 ): {
   texture: THREE.CanvasTexture;
   applyMood: (mood: ExteriorLightingMood) => void;
 } {
-  const w = 1280;
-  const h = 720;
+  const w = isSoftwareGl ? 1280 : 1920;
+  const h = isSoftwareGl ? 720 : 1080;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   ctx.clearRect(0, 0, w, h);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = anisotropy;
 
-  let basePixels: Uint8ClampedArray | null = null;
+  let loadedImg: HTMLImageElement | null = null;
+  let gradePixels: Uint8ClampedArray | null = null;
+  const gradeW = 1280;
+  const gradeH = 720;
   let currentMood: ExteriorLightingMood = 'lamp';
 
-  const renderFeathered = (mood: ExteriorLightingMood) => {
-    currentMood = mood;
-    if (!basePixels) return;
-
-    const outImg = ctx.createImageData(w, h);
-    const dst = outImg.data;
-    const src = basePixels;
-
-    for (let y = 0; y < h; y++) {
-      const vFull = y / (h - 1);
-      const rowOff = y * w * 4;
-      for (let x = 0; x < w; x++) {
-        const u = x / (w - 1);
-        const idx = rowOff + x * 4;
-        const [gr, gg, gb] = evaluateHarmonizedBackVistaPixel(
-          src[idx],
-          src[idx + 1],
-          src[idx + 2],
-          u,
-          vFull,
-          mood,
-        );
-        dst[idx] = gr;
-        dst[idx + 1] = gg;
-        dst[idx + 2] = gb;
-        dst[idx + 3] = 255;
-      }
-    }
-
-    ctx.clearRect(0, 0, w, h);
-    ctx.putImageData(outImg, 0, 0);
-
-    // Soft perimeter feathering so sky, ground, and outer edges blend seamlessly with zero hard border
+  const applyFeatherMask = () => {
     ctx.save();
     ctx.globalCompositeOperation = 'destination-in';
 
@@ -302,19 +282,73 @@ function createFeatheredVistaTexture(
     ctx.fillRect(0, 0, w, h);
 
     ctx.restore();
+  };
 
+  const renderFeathered = (mood: ExteriorLightingMood) => {
+    currentMood = mood;
+    if (!loadedImg) return;
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (mood === 'lamp') {
+      // Zero-overhead native 1920×1080 blue-hour render (instant startup!)
+      ctx.drawImage(loadedImg, 0, 0, w, h);
+      applyFeatherMask();
+      texture.needsUpdate = true;
+      return;
+    }
+
+    // Lazily extract base pixels only when switching to daylight or twilight
+    if (!gradePixels) {
+      const tmp = document.createElement('canvas');
+      tmp.width = gradeW;
+      tmp.height = gradeH;
+      const tCtx = tmp.getContext('2d', { willReadFrequently: true })!;
+      tCtx.drawImage(loadedImg, 0, 0, gradeW, gradeH);
+      gradePixels = tCtx.getImageData(0, 0, gradeW, gradeH).data;
+    }
+
+    const gradeCanvas = document.createElement('canvas');
+    gradeCanvas.width = gradeW;
+    gradeCanvas.height = gradeH;
+    const gCtx = gradeCanvas.getContext('2d')!;
+    const outImg = gCtx.createImageData(gradeW, gradeH);
+    const dst = outImg.data;
+    const src = gradePixels;
+
+    for (let y = 0; y < gradeH; y++) {
+      const vFull = y / (gradeH - 1);
+      const rowOff = y * gradeW * 4;
+      for (let x = 0; x < gradeW; x++) {
+        const u = x / (gradeW - 1);
+        const idx = rowOff + x * 4;
+        const [gr, gg, gb] = evaluateHarmonizedBackVistaPixel(
+          src[idx],
+          src[idx + 1],
+          src[idx + 2],
+          u,
+          vFull,
+          mood,
+        );
+        dst[idx] = gr;
+        dst[idx + 1] = gg;
+        dst[idx + 2] = gb;
+        dst[idx + 3] = 255;
+      }
+    }
+
+    gCtx.putImageData(outImg, 0, 0);
+    ctx.drawImage(gradeCanvas, 0, 0, w, h);
+    applyFeatherMask();
     texture.needsUpdate = true;
   };
 
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
-    const tmp = document.createElement('canvas');
-    tmp.width = w;
-    tmp.height = h;
-    const tCtx = tmp.getContext('2d')!;
-    tCtx.drawImage(img, 0, 0, w, h);
-    basePixels = tCtx.getImageData(0, 0, w, h).data;
+    loadedImg = img;
     renderFeathered(currentMood);
     onReady?.();
   };
@@ -339,43 +373,13 @@ function createReliefCourtyardGeometry(
   const geo = new THREE.PlaneGeometry(width, height, 48, 24);
   const pos = geo.attributes.position;
   const halfW = width * 0.5;
-  const halfH = height * 0.5;
 
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
-    const y = pos.getY(i);
-    const u = x / width + 0.5; // 0 left .. 1 right
-    const vTop = 0.5 - y / height; // 0 top .. 1 bottom
     const nx = x / halfW;
 
-    // Concave panoramic enclosure curving gently forward at outer flanks
-    let z = nx * nx * curveDepth;
-
-    // 3D depth relief: pull the tall evergreen spruce tree silhouette (u ~ 0.30) forward in Z
-    const treeDx = (u - 0.305) / 0.11;
-    const treeDy = (vTop - 0.44) / 0.30;
-    const treeMask = Math.exp(-(treeDx * treeDx + treeDy * treeDy));
-    z += treeMask * 0.52;
-
-    // Subtle 3D balcony bay relief across the brick apartment facade (vTop in 0.36..0.72)
-    if (vTop > 0.34 && vTop < 0.72 && u > 0.36 && u < 0.94) {
-      const facadeMask = Math.sin(((vTop - 0.34) / 0.38) * Math.PI);
-      const bayWave = Math.max(0, Math.sin((u - 0.42) * Math.PI * 6.5));
-      z += facadeMask * bayWave * 0.14;
-    }
-
-    // Lower courtyard snow curves gently forward to kiss the horizontal 3D courtyard snow floor
-    if (vTop > 0.72) {
-      const groundT = (vTop - 0.72) / 0.28;
-      z += groundT * groundT * 0.85;
-    }
-
-    // Subtle roof-ridge angle receding softly into twilight sky
-    if (vTop < 0.32 && y > halfH * 0.36) {
-      const skyT = (0.32 - vTop) / 0.32;
-      z -= skyT * 0.22;
-    }
-
+    // Clean, architecturally rigid concave cyclorama (zero bumpy waves across vertical walls/windows!)
+    const z = nx * nx * curveDepth;
     pos.setZ(i, z);
   }
   geo.computeVertexNormals();
@@ -646,6 +650,8 @@ export function createExteriorCourtyardDiorama(
   anisotropy: number,
   onReady?: () => void,
   pixelRatio: number = 1,
+  isSoftwareGl: boolean = false,
+  omitLegacyVista: boolean = false,
 ): ExteriorDioramaRig {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -686,7 +692,7 @@ export function createExteriorCourtyardDiorama(
     }),
   );
   const skyDome = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(exteriorDiorama.skyDomeRadius, 32, 20)),
+    trackGeo(new THREE.SphereGeometry(exteriorDiorama.skyDomeRadius + 6, 32, 20)),
     skyMat,
   );
   skyDome.position.set(windowCenterX, 1.2, windowGlassZ);
@@ -694,20 +700,27 @@ export function createExteriorCourtyardDiorama(
   group.add(skyDome);
 
   // 2. Real 3D Horizontal Snow-Covered Courtyard Ground stretching directly from under our window wall to the far building
-  const groundDepth = Math.abs(exteriorDiorama.groundFarZ - exteriorDiorama.groundNearZ);
-  const groundGeo = trackGeo(new THREE.PlaneGeometry(exteriorDiorama.groundWidth, groundDepth, 44, 30));
+  //    (cleanly clamped behind the exterior building corner when unified panorama is active so zero hard edge pokes into Window 2)
+  const gBounds = computeCourtyardGroundBounds(
+    windowCenterX,
+    exteriorDiorama.groundWidth,
+    exteriorDiorama.groundNearZ,
+    exteriorDiorama.groundFarZ,
+    omitLegacyVista,
+  );
+  const actualGroundW = gBounds.maxX - gBounds.minX;
+  const actualGroundCenterX = (gBounds.minX + gBounds.maxX) * 0.5;
+  const groundDepth = Math.abs(gBounds.farZ - gBounds.nearZ);
+  const actualGroundCenterZ = (gBounds.nearZ + gBounds.farZ) * 0.5;
+  const groundGeo = trackGeo(new THREE.PlaneGeometry(actualGroundW, groundDepth, 44, 30));
   groundGeo.rotateX(-Math.PI / 2);
   const gPos = groundGeo.attributes.position;
   for (let i = 0; i < gPos.count; i++) {
     const gx = gPos.getX(i);
     const gz = gPos.getZ(i);
-    // Gentle undulating 3D snowdrifts (slightly lower along center courtyard path, higher fluffy banks on sides)
-    const drift =
-      Math.sin(gx * 0.42 + gz * 0.35) * 0.18 +
-      Math.cos(gx * 0.88 - gz * 0.52) * 0.09 +
-      Math.sin(gz * 0.65) * 0.11;
-    const edgeBank = Math.min(1, Math.abs(gx) / 14) * 0.25;
-    gPos.setY(i, drift + edgeBank);
+    const worldX = actualGroundCenterX + gx;
+    const relX = worldX - windowCenterX;
+    gPos.setY(i, evaluateCourtyardGroundOffsetY(worldX, relX, gz, omitLegacyVista));
   }
   groundGeo.computeVertexNormals();
 
@@ -720,11 +733,7 @@ export function createExteriorCourtyardDiorama(
     }),
   );
   const courtyardGround = new THREE.Mesh(groundGeo, groundMat);
-  courtyardGround.position.set(
-    windowCenterX,
-    groundY,
-    (exteriorDiorama.groundNearZ + exteriorDiorama.groundFarZ) * 0.5,
-  );
+  courtyardGround.position.set(actualGroundCenterX, groundY, actualGroundCenterZ);
   group.add(courtyardGround);
 
   // 2b. Subtle snow-shaded exterior foundation backing far behind the sculpted snowbank terrace
@@ -735,41 +744,54 @@ export function createExteriorCourtyardDiorama(
       fog: false,
     }),
   );
+  const outerLowerMinX = windowLeftX - 3.0;
+  const outerLowerMaxX = Math.min(windowRightX + 3.0, BUILDING_EXTERIOR_CORNER.x - 0.02);
+  const outerLowerWidth = outerLowerMaxX - outerLowerMinX;
   const outerLowerWall = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(windowW + 6.0, Math.abs(windowBottomY - groundY) + 0.4)),
+    trackGeo(new THREE.PlaneGeometry(outerLowerWidth, Math.abs(windowBottomY - groundY) + 0.4)),
     outerLowerMat,
   );
   outerLowerWall.position.set(
-    windowCenterX,
+    (outerLowerMinX + outerLowerMaxX) * 0.5,
     (windowBottomY + groundY) * 0.5,
     windowGlassZ - 0.04,
   );
   group.add(outerLowerWall);
 
-  // 3. Feathered & 3D-Relief Curved Russian Apartment Building Vista seamlessly blended into sky & 3D snow ground
-  const vistaProcessor = createFeatheredVistaTexture(anisotropy, onReady);
+  // 3. Feathered & 3D-Relief Curved Russian Apartment Building Vista with GPU Depth-Map POM Shader
+  const vistaProcessor = createFeatheredVistaTexture(anisotropy, onReady, isSoftwareGl);
   const vistaTex = trackTex(vistaProcessor.texture);
-  const vistaMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xf4f6fc,
-      map: vistaTex,
-      transparent: true,
-      depthWrite: false,
-      fog: false,
-    }),
-  );
+  const vistaParallax = createWindowParallaxMaterial({
+    kind: 'back-courtyard',
+    colorMap: vistaTex,
+    textureWidth: isSoftwareGl ? 1280 : 1920,
+    textureHeight: isSoftwareGl ? 720 : 1080,
+    parallaxScale: 0.005,
+    sharpenStrength: 0.34,
+    clarityBoost: 0.18,
+    depthHazeColor: SHARED_EXTERIOR_PALETTE.lamp.mistHex,
+    depthHazeStrength: 0.12,
+    tintColor: 0xf8faff,
+    isSoftwareGl,
+  });
+  trackTex(vistaParallax.depthTexture);
+  const vistaMat = trackMat(vistaParallax.material);
   const backVistaW = SHARED_EXTERIOR_ALIGNMENT.backVistaWidth;
   const backVistaH = SHARED_EXTERIOR_ALIGNMENT.backVistaHeight;
   const backVistaCenterY = SHARED_EXTERIOR_ALIGNMENT.backVistaCenterY;
+  const farVistaGroup = new THREE.Group();
+  farVistaGroup.visible = !omitLegacyVista;
+  group.add(farVistaGroup);
+
   const vistaPlane = new THREE.Mesh(
     trackGeo(createReliefCourtyardGeometry(backVistaW, backVistaH, 0.98)),
     vistaMat,
   );
   vistaPlane.position.set(windowCenterX + 0.55, backVistaCenterY, exteriorDiorama.buildingZ);
   vistaPlane.renderOrder = 0;
-  group.add(vistaPlane);
+  farVistaGroup.add(vistaPlane);
 
-  // 3b. Volumetric additive twilight glow halos over the apartment's warm amber windows & iconic magenta grow-lamp window
+  // 3b. Volumetric additive twilight glow halos locked 1:1 to the rigid apartment vista group
   const warmBloomTex = trackTex(
     createSoftBloomTexture('rgba(255, 226, 155, 0.92)', 'rgba(255, 178, 78, 0.34)'),
   );
@@ -811,7 +833,7 @@ export function createExteriorCourtyardDiorama(
     sprite.position.set(bx, by, exteriorDiorama.buildingZ + 0.35);
     sprite.scale.set(scale, scale, 1);
     sprite.renderOrder = 1;
-    group.add(sprite);
+    farVistaGroup.add(sprite);
     windowBlooms.push(sprite);
   };
   // Aligned with the glowing amber balconies, iconic magenta phytolamp window, and warm right windows
@@ -846,19 +868,22 @@ export function createExteriorCourtyardDiorama(
     }),
   );
 
-  // Left outer-flank painterly 3D snow-laden spruce tree (creates lush parallax during side orbits without obscuring window)
+  // Left outer-flank painterly 3D snow-laden spruce tree (hidden when Nano Banana 3 volumetric layers are active)
   const leftSpruce = create3DSnowSpruceTree(6.2, 3.2, spruceMat, trackGeo);
-  leftSpruce.position.set(windowLeftX - 2.15, groundY - 0.06, -5.85);
+  leftSpruce.position.set(windowLeftX - 2.45, groundY - 0.06, -7.72);
+  leftSpruce.visible = !omitLegacyVista;
   group.add(leftSpruce);
 
-  // Right outer-flank painterly 3D snow-laden spruce tree framing extreme right orbit angles
+  // Right outer-flank painterly 3D snow-laden spruce tree behind the road bend
   const rightSpruce = create3DSnowSpruceTree(5.8, 3.0, spruceMat, trackGeo);
-  rightSpruce.position.set(windowRightX + 2.65, groundY - 0.06, -5.95);
+  rightSpruce.position.set(windowRightX + 3.15, groundY - 0.06, -7.82);
+  rightSpruce.visible = !omitLegacyVista;
   group.add(rightSpruce);
 
-  // Corner bridging 3D snow-laden spruce outside the back-right exterior corner connecting both windows into one yard
+  // Corner bridging 3D snow-laden spruce framing the outer curve of the courtyard road
   const cornerSpruce = create3DSnowSpruceTree(6.2, 3.2, spruceMat, trackGeo);
-  cornerSpruce.position.set(10.65, groundY - 0.08, -4.65);
+  cornerSpruce.position.set(12.85, groundY - 0.08, -6.55);
+  cornerSpruce.visible = !omitLegacyVista;
   group.add(cornerSpruce);
 
   // 3D Russian Courtyard Streetlamp (Фонарь) standing in the snowy yard casting golden light,
@@ -903,20 +928,29 @@ export function createExteriorCourtyardDiorama(
       fog: false,
     }),
   );
-  const bankWidth = windowW + 9.4;
+  const bankMinX = windowLeftX - 4.7;
+  const bankMaxX = BUILDING_EXTERIOR_CORNER.x + BUILDING_EXTERIOR_CORNER.cornerSlopeSpan + 0.05;
+  const bankWidth = bankMaxX - bankMinX;
+  const bankCenterX = (bankMinX + bankMaxX) * 0.5;
   const bankNearZ = EXTERIOR_LEDGE_LAYOUT.lowerBankNearZ;
   const bankFarZ = EXTERIOR_LEDGE_LAYOUT.lowerBankFarZ;
   const bankDepth = Math.abs(bankFarZ - bankNearZ);
-  const bankGeo = trackGeo(new THREE.PlaneGeometry(bankWidth, bankDepth, 44, 18));
+  const bankCenterZ = (bankNearZ + bankFarZ) * 0.5;
+  const bankGeo = trackGeo(new THREE.PlaneGeometry(bankWidth, bankDepth, 52, 20));
   bankGeo.rotateX(-Math.PI / 2);
   const bPos = bankGeo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < bPos.count; i++) {
     const bx = bPos.getX(i); // -bankWidth/2 .. +bankWidth/2
     const bz = bPos.getZ(i); // -bankDepth/2 (far) .. +bankDepth/2 (near window)
+    const worldX = bankCenterX + bx;
+    const worldZ = bankCenterZ + bz;
     const u = (bx + bankWidth * 0.5) / bankWidth;
     // depthT = 0 directly beneath window ledge (+bankDepth/2), 1 at far courtyard blend (-bankDepth/2)
     const depthT = 1 - (bz + bankDepth * 0.5) / bankDepth;
-    const elevY = evaluateUnderWindowSnowBankY(
+    const elevY = evaluateCornerSafeSnowBankY(
+      worldX,
+      worldZ,
+      'back-window',
       u,
       depthT,
       EXTERIOR_LEDGE_LAYOUT.lowerBankTopY,
@@ -928,7 +962,7 @@ export function createExteriorCourtyardDiorama(
   bankGeo.computeVertexNormals();
 
   const underWindowSnowBank = new THREE.Mesh(bankGeo, snowbankMat);
-  underWindowSnowBank.position.set(windowCenterX, 0, (bankNearZ + bankFarZ) * 0.5);
+  underWindowSnowBank.position.set(bankCenterX, 0, bankCenterZ);
   group.add(underWindowSnowBank);
 
   // 5. Mid-depth translucent atmospheric winter mist veil separating the building from the 3D trees & snow
@@ -944,7 +978,7 @@ export function createExteriorCourtyardDiorama(
     }),
   );
   const depthMistPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(18.0, 8.4)), depthMistMat);
-  depthMistPlane.position.set(windowCenterX + 0.45, 1.15, -6.65);
+  depthMistPlane.position.set(windowCenterX + 0.45, 1.15, -7.65);
   depthMistPlane.renderOrder = 1;
   group.add(depthMistPlane);
 
@@ -987,7 +1021,8 @@ export function createExteriorCourtyardDiorama(
     }
 
     if (isBlood) {
-      vistaMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
+      vistaParallax.setTintHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
+      vistaParallax.setDepthHaze(BLOOD_MOON_SCENE_PALETTE.mistTint, 0.18);
       groundMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.groundTint);
       spruceMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.spruceTint);
       spruceSnowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.spruceSnowTint);
@@ -1004,7 +1039,8 @@ export function createExteriorCourtyardDiorama(
       icicleMat.color.setHex(0xffb0b2);
       baseHaloOpacity = 0.90;
     } else if (mood === 'daylight') {
-      vistaMat.color.setHex(0xffffff);
+      vistaParallax.setTintHex(0xffffff);
+      vistaParallax.setDepthHaze(pal.mistHex, 0.12);
       groundMat.color.setHex(0xf6f9fe);
       spruceMat.color.setHex(0xffffff);
       spruceSnowMat.color.setHex(0xeaf0f7);
@@ -1021,7 +1057,8 @@ export function createExteriorCourtyardDiorama(
       icicleMat.color.setHex(0xdbe9fb);
       baseHaloOpacity = 0.14;
     } else if (mood === 'twilight') {
-      vistaMat.color.setHex(0xffffff);
+      vistaParallax.setTintHex(0xffffff);
+      vistaParallax.setDepthHaze(pal.mistHex, 0.16);
       groundMat.color.setHex(0xc2c6eb);
       spruceMat.color.setHex(0xc4bee8);
       spruceSnowMat.color.setHex(0xaeb4df);
@@ -1038,7 +1075,8 @@ export function createExteriorCourtyardDiorama(
       icicleMat.color.setHex(0xdbe9fb);
       baseHaloOpacity = 0.80;
     } else {
-      vistaMat.color.setHex(0xf8faff);
+      vistaParallax.setTintHex(0xf8faff);
+      vistaParallax.setDepthHaze(pal.mistHex, 0.13);
       groundMat.color.setHex(0xe4effc);
       spruceMat.color.setHex(0xe4eefb);
       spruceSnowMat.color.setHex(0xb7cde8);
@@ -1078,6 +1116,7 @@ export function createExteriorCourtyardDiorama(
   };
 
   const update = (elapsedSec: number, dt: number = 0.016, idleDt?: number) => {
+    vistaParallax.setTime(elapsedSec);
     // Subtle winter breeze sway on the 3D midground spruce trees
     leftSpruce.rotation.z = Math.sin(elapsedSec * 0.65) * 0.011;
     rightSpruce.rotation.z = Math.cos(elapsedSec * 0.58 + 1.1) * 0.01;
@@ -1102,6 +1141,19 @@ export function createExteriorCourtyardDiorama(
     twilightStars.update(dt, elapsedSec);
   };
 
+  const leftSpruceBaseX = leftSpruce.position.x;
+  const rightSpruceBaseX = rightSpruce.position.x;
+
+  const setParallaxShift = (nx: number, ny: number) => {
+    const cx = Number.isFinite(nx) ? Math.max(-1, Math.min(1, nx)) : 0;
+    const cy = Number.isFinite(ny) ? Math.max(-1, Math.min(1, ny)) : 0;
+    // True rigid multi-layer 3D parallax (zero pixel warping on brick walls or rooflines!)
+    farVistaGroup.position.set(-cx * 0.22, -cy * 0.055, 0);
+    leftSpruce.position.x = leftSpruceBaseX - cx * 0.085;
+    rightSpruce.position.x = rightSpruceBaseX - cx * 0.085;
+    vistaParallax.setParallaxShift(cx, cy);
+  };
+
   return {
     group,
     owlHitProxy: twilightOwl.hitProxy,
@@ -1110,6 +1162,7 @@ export function createExteriorCourtyardDiorama(
     setBloodMoon,
     setMoonHovered: twilightMoon.setHovered,
     setPixelRatio: twilightStars.setPixelRatio,
+    setParallaxShift,
     update,
     getOwlState: twilightOwl.getState,
     setOwlHover: twilightOwl.setHoverState,

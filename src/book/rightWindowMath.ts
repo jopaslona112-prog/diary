@@ -22,29 +22,29 @@ export const RIGHT_WINDOW_BOUNDS = {
   centerZ: 1.30,
   width: 4.80,
   height: WINDOW_ROOM_BOUNDS.windowTopY - WINDOW_ROOM_BOUNDS.windowBottomY, // 3.56
-  // Exterior 3D parallax vista cyclorama aligned onto the exact same floor level as the back window
-  vistaDistanceX: 13.45,
+  // Exterior 3D parallax vista cyclorama set deeper (X=14.80) for genuine 7-meter multi-layer 3D parallax
+  vistaDistanceX: 14.80,
   vistaWidthZ: SHARED_EXTERIOR_ALIGNMENT.rightVistaWidthZ,
   vistaHeightY: SHARED_EXTERIOR_ALIGNMENT.rightVistaHeightY,
   vistaCenterY: SHARED_EXTERIOR_ALIGNMENT.rightVistaCenterY,
-  vistaCurveDepth: 1.45,
+  vistaCurveDepth: 1.35,
   // Exterior 3D snowbank sloping smoothly from beneath the right sill down to the shared courtyard ground
   snowBankNearX: 7.78,
-  snowBankFarX: 13.75,
-  snowBankTopY: -0.08,
+  snowBankFarX: 14.95,
+  snowBankTopY: -0.14,
   snowBankFarY: SHARED_EXTERIOR_ALIGNMENT.courtyardGroundY,
-  // Dedicated snow volume strictly outside the right window glass
+  // Dedicated snow volume strictly outside the right window glass spanning full parallax corridor
   snowBounds: {
     xMin: 8.05,
-    xMax: 12.65,
+    xMax: 13.85,
     yMin: -1.8,
     yMax: 5.8,
-    zMin: -3.4,
-    zMax: 6.2,
+    zMin: -3.6,
+    zMax: 6.4,
   },
-  // Ideal interior camera pose when clicking the right window to admire the winter view
+  // Ideal interior camera pose when clicking the right window to admire the 3D parallax winter street
   cameraPos: [1.62, 2.02, 1.44] as readonly [number, number, number],
-  cameraTarget: [6.80, 1.88, 1.30] as readonly [number, number, number],
+  cameraTarget: [6.80, 1.84, 1.32] as readonly [number, number, number],
 } as const;
 
 /**

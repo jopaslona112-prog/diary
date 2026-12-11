@@ -10,6 +10,8 @@ import { resolvePublicAssetUrl } from './assetUrl';
 import { createAmbientDustMotes } from './ambientDust';
 import { createExteriorCourtyardDiorama } from './exteriorDiorama';
 import { createRightSideWindow } from './rightWindowBackdrop';
+import { createUnifiedCourtyardPanorama } from './unifiedCourtyardPanorama';
+import { createVolumetricCourtyardLayers } from './volumetricCourtyardLayers';
 import { createSnowField, stepSnowField, WINDOW_ROOM_BOUNDS, type SnowFieldData } from './snowMath';
 import {
   EXTERIOR_LEDGE_LAYOUT,
@@ -18,6 +20,10 @@ import {
 } from './windowSnowMath';
 import type { OwlInteractionKind, OwlWingFlapSource, TwilightOwlState } from './twilightOwlMath';
 import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
+import {
+  createCourtyardTrafficRig,
+  type CourtyardTrafficSnapshot,
+} from './courtyardTrafficRig';
 
 export type RoomLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -32,6 +38,7 @@ export interface CozyWindowRoomRig {
   setBloodMoon: (active: boolean) => void;
   setMoonHovered: (hovered: boolean) => void;
   setPixelRatio: (pixelRatio: number) => void;
+  setWindowParallax: (nx: number, ny: number, lockWorldForRightWindow?: boolean) => void;
   setCurtainsClosed: (closed: boolean) => void;
   toggleCurtains: () => boolean;
   isCurtainsClosed: () => boolean;
@@ -56,6 +63,8 @@ export interface CozyWindowRoomRig {
   getRightBloodShadeClickCount: () => number;
   triggerRightBloodShadeAlive: () => { alive: boolean; clickCount: number; isWakeUp: boolean } | null;
   setRightBloodShadePointer: (hovered: boolean, u?: number, v?: number) => void;
+  getCourtyardTrafficSnapshot: () => CourtyardTrafficSnapshot;
+  advanceCourtyardTraffic: (seconds: number) => void;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -869,6 +878,7 @@ export function createCozyWindowRoom(
   anisotropy: number,
   onTextureReady?: () => void,
   pixelRatio: number = 1,
+  isSoftwareGl: boolean = false,
 ): CozyWindowRoomRig {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -1842,11 +1852,19 @@ export function createCozyWindowRoom(
   glassPane.renderOrder = 4;
   root.add(glassPane);
 
-  // 8. Complete 360-enclosed 3D winter courtyard diorama (sky dome, 3D undulating snowy ground,
-  //    3D snow-laden spruce trees, 3D courtyard streetlamp, snowbanks, icicles & 3D-relief apartment vista)
-  const exteriorDiorama = createExteriorCourtyardDiorama(anisotropy, onTextureReady, pixelRatio);
+  // 8. Complete 360-enclosed 3D winter courtyard diorama + single unified 180° winter courtyard panorama
+  const exteriorDiorama = createExteriorCourtyardDiorama(anisotropy, onTextureReady, pixelRatio, isSoftwareGl, true);
   root.add(exteriorDiorama.group);
   disposables.push(...exteriorDiorama.disposables);
+
+  const unifiedPanorama = createUnifiedCourtyardPanorama(anisotropy, onTextureReady, isSoftwareGl);
+  root.add(unifiedPanorama.group);
+  disposables.push(...unifiedPanorama.disposables);
+
+  // 8b. Multi-depth photorealistic Nano Banana 3 volumetric winter spruces, bare trees & snowy shrubs
+  const volumetricLayers = createVolumetricCourtyardLayers(anisotropy, onTextureReady, isSoftwareGl);
+  root.add(volumetricLayers.group);
+  disposables.push(...volumetricLayers.disposables);
 
   // 9. Multi-depth animated 3D falling snow strictly outside the panoramic window glass
   const snowField: SnowFieldData = createSnowField(420, WINDOW_ROOM_BOUNDS.snowBounds);
@@ -1901,10 +1919,17 @@ export function createCozyWindowRoom(
     },
     anisotropy,
     onTextureReady,
+    isSoftwareGl,
+    true,
   );
   root.add(rightWindow.group);
   curtainHitMeshes.push(...rightWindow.curtainHitMeshes);
   disposables.push(...rightWindow.disposables);
+
+  // 9a-ii. Continuous exterior snowy courtyard road & periodic 3D traffic connecting back window to right window
+  const courtyardTraffic = createCourtyardTrafficRig(anisotropy, onTextureReady, isSoftwareGl);
+  root.add(courtyardTraffic.group);
+  disposables.push(...courtyardTraffic.disposables);
 
   // 9b. Floating warm indoor dust motes & soft golden air-light particles illuminating room depth
   const ambientDust = createAmbientDustMotes(pixelRatio, 240);
@@ -1954,7 +1979,10 @@ export function createCozyWindowRoom(
     const isBlood = bloodMoonActive && mood === 'twilight';
 
     exteriorDiorama.setBloodMoon(isBlood);
+    unifiedPanorama.setBloodMoon(isBlood);
+    volumetricLayers.setBloodMoon(isBlood);
     rightWindow.setBloodMoon(isBlood);
+    courtyardTraffic.setBloodMoon(isBlood);
     ambientDust.setBloodMoon(isBlood);
 
     if (isBlood) {
@@ -2040,7 +2068,10 @@ export function createCozyWindowRoom(
       bloodMoonActive = false;
     }
     exteriorDiorama.setMood(mood);
+    unifiedPanorama.setMood(mood);
+    volumetricLayers.setMood(mood);
     rightWindow.setMood(mood);
+    courtyardTraffic.setMood(mood);
     ambientDust.setMood(mood);
     applyRoomAppearance();
   };
@@ -2056,7 +2087,10 @@ export function createCozyWindowRoom(
 
     ambientDust.update(dt, elapsedSec);
     exteriorDiorama.update(elapsedSec, dt, idleDt);
+    unifiedPanorama.update(elapsedSec);
+    volumetricLayers.update(elapsedSec);
     rightWindow.update(dt, elapsedSec);
+    courtyardTraffic.update(dt, elapsedSec);
 
     // Smooth spring animation whenever curtains are opening or closing
     const targetClose = curtainsClosed ? 1 : 0;
@@ -2106,6 +2140,12 @@ export function createCozyWindowRoom(
       ambientDust.setPixelRatio(dpr);
       exteriorDiorama.setPixelRatio(dpr);
     },
+    setWindowParallax: (nx: number, ny: number, lockWorldForRightWindow?: boolean) => {
+      exteriorDiorama.setParallaxShift(nx, ny);
+      unifiedPanorama.setParallaxShift(nx, ny, lockWorldForRightWindow);
+      volumetricLayers.setParallaxShift(nx, ny, lockWorldForRightWindow);
+      rightWindow.setParallaxShift(nx, ny);
+    },
     setCurtainsClosed,
     toggleCurtains,
     isCurtainsClosed: () => curtainsClosed,
@@ -2125,6 +2165,8 @@ export function createCozyWindowRoom(
     getRightBloodShadeClickCount: rightWindow.getBloodShadeClickCount,
     triggerRightBloodShadeAlive: rightWindow.triggerBloodShadeAlive,
     setRightBloodShadePointer: rightWindow.setBloodShadePointer,
+    getCourtyardTrafficSnapshot: courtyardTraffic.getSnapshot,
+    advanceCourtyardTraffic: courtyardTraffic.advanceBySeconds,
     disposables,
   };
 }

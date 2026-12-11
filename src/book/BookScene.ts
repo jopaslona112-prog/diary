@@ -34,6 +34,7 @@ import {
   type PhotoFrameRig,
 } from './photoFrame';
 import { createCozyWindowRoom, type CozyWindowRoomRig } from './cozyWindowRoom';
+import type { CourtyardTrafficSnapshot } from './courtyardTrafficRig';
 import {
   CAMERA_CONTROL_LIMITS,
   evaluateTwoFingerTwistDelta,
@@ -210,6 +211,7 @@ export interface BookSceneCallbacks {
     species: WindowBirdSpeciesId,
   ) => void;
   onWindowBirdFloorDishCare?: (action: 'feed' | 'groom') => void;
+  onCourtyardTrafficChange?: (snapshot: CourtyardTrafficSnapshot) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -480,6 +482,7 @@ export class BookScene {
   private pageAlive = false;
   private cinemaVariant: CinemaTrackVariant = 0;
   private lastOpenSpread = 2;
+  private lastTrafficKey = '';
   private elapsedSec = 0;
   private leaves: LeafRuntime[] = [];
   private hitMeshes: THREE.Object3D[] = [];
@@ -496,6 +499,17 @@ export class BookScene {
   private bloodMoonActive = false;
   private userHasOrbited = false;
   private cameraTransitionActive = false;
+  private windowSweepActive = false;
+  private windowSweepElapsed = 0;
+  private windowSweepDuration = 0.85;
+  private windowSweepStartPos = new THREE.Vector3();
+  private windowSweepStartTarget = new THREE.Vector3();
+  private rightWindowParallaxTarget = { x: 0, y: 0 };
+  private rightWindowParallaxCurrent = { x: 0, y: 0 };
+  private windowShaderParallaxTarget = { x: 0, y: 0 };
+  private windowShaderParallaxCurrent = { x: 0, y: 0 };
+  private rightWindowBaseCamPos = new THREE.Vector3();
+  private rightWindowBaseTarget = new THREE.Vector3();
   private raycaster = new THREE.Raycaster();
   private pointerDownPos = { x: 0, y: 0 };
   private lastHoverRaycast = 0;
@@ -644,6 +658,7 @@ export class BookScene {
     this.controls.addEventListener('start', () => {
       // Cancel scripted camera transition immediately so user orbit/pan never fights
       this.cameraTransitionActive = false;
+      this.windowSweepActive = false;
       this.userHasOrbited = true;
     });
     this.controls.addEventListener('change', () => {
@@ -919,6 +934,7 @@ export class BookScene {
         if (!this.disposed) this.requestRender();
       },
       this.renderer.getPixelRatio(),
+      this.isSoftwareGl,
     );
     this.scene.add(windowRoomRig.root);
     this.windowRoomRig = windowRoomRig;
@@ -1653,6 +1669,10 @@ export class BookScene {
     this.camera.updateProjectionMatrix();
     _targetCamPos.set(...responsive.pos);
     _targetControlsPos.set(...responsive.target);
+    if (this.activeCameraPreset === 'window-right') {
+      this.rightWindowBaseCamPos.copy(_targetCamPos);
+      this.rightWindowBaseTarget.copy(_targetControlsPos);
+    }
     this.cameraTransitionActive = true;
     this.applyTouchControlsForPreset(this.activeCameraPreset, width, height);
   }
@@ -1677,10 +1697,27 @@ export class BookScene {
     if (preset === 'bird' || preset === 'window-right') {
       this.windowBirdRig?.triggerFeatherActivation(0.95);
     }
-    const changed = this.activeCameraPreset !== preset;
+    const prevPreset = this.activeCameraPreset;
+    const changed = prevPreset !== preset;
     this.activeCameraPreset = preset;
     this.userHasOrbited = false;
+    this.rightWindowParallaxTarget.x = 0;
+    this.rightWindowParallaxTarget.y = 0;
+    this.rightWindowParallaxCurrent.x = 0;
+    this.rightWindowParallaxCurrent.y = 0;
     this.glideToActivePreset();
+    // Smooth curved cinematic sweep specifically between Window 1 ('studio') and Window 2 ('window-right')
+    const isWindowToWindowSweep =
+      (prevPreset === 'studio' && preset === 'window-right') ||
+      (prevPreset === 'window-right' && preset === 'studio');
+    if (isWindowToWindowSweep) {
+      this.windowSweepActive = true;
+      this.windowSweepElapsed = 0;
+      this.windowSweepStartPos.copy(this.camera.position);
+      this.windowSweepStartTarget.copy(this.controls.target);
+    } else {
+      this.windowSweepActive = false;
+    }
     if (changed) {
       this.callbacks.onCameraPresetChange?.(preset);
     }
@@ -2910,6 +2947,21 @@ export class BookScene {
       return;
     }
 
+    // Smooth GPU Depth-Map POM parallax across BOTH windows + gentle physical head-shift on Window 2
+    if (!this.snowGlobeOpen) {
+      const pRect = this.renderer.domElement.getBoundingClientRect();
+      const nx = Math.max(-1, Math.min(1, ((e.clientX - pRect.left) / Math.max(pRect.width, 1)) * 2 - 1));
+      const ny = Math.max(-1, Math.min(1, -((e.clientY - pRect.top) / Math.max(pRect.height, 1)) * 2 + 1));
+      this.windowShaderParallaxTarget.x = nx;
+      this.windowShaderParallaxTarget.y = ny;
+
+      if (this.activeCameraPreset === 'window-right' && !this.userHasOrbited) {
+        this.rightWindowParallaxTarget.x = nx;
+        this.rightWindowParallaxTarget.y = ny;
+      }
+      this.requestRender();
+    }
+
     const now = performance.now();
     if (now - this.lastHoverRaycast < 45) return;
     this.lastHoverRaycast = now;
@@ -3284,6 +3336,10 @@ export class BookScene {
       this.controls.target.set(...responsive.target);
       _targetCamPos.set(...responsive.pos);
       _targetControlsPos.set(...responsive.target);
+      if (this.activeCameraPreset === 'window-right') {
+        this.rightWindowBaseCamPos.copy(_targetCamPos);
+        this.rightWindowBaseTarget.copy(_targetControlsPos);
+      }
       this.controls.update();
     }
 
@@ -3358,8 +3414,35 @@ export class BookScene {
 
     this.syncBookTransformAndBlocks(false);
 
-    // 2. Smooth exponential camera preset / focus transition
-    if (this.cameraTransitionActive) {
+    // 2. Smooth camera preset / curved window-to-window sweep transition
+    if (this.cameraTransitionActive && this.windowSweepActive) {
+      this.windowSweepElapsed = Math.min(this.windowSweepDuration, this.windowSweepElapsed + dt);
+      const rawT = this.windowSweepElapsed / Math.max(0.01, this.windowSweepDuration);
+      const eased =
+        rawT < 0.5
+          ? 4 * rawT * rawT * rawT
+          : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+      const arc = Math.sin(eased * Math.PI);
+
+      // Glide smoothly along a gentle indoor arc while steering gaze past the corner courtyard layers
+      this.camera.position.lerpVectors(this.windowSweepStartPos, _targetCamPos, eased);
+      this.camera.position.x += arc * 0.42;
+      this.camera.position.y += arc * 0.16;
+
+      this.controls.target.lerpVectors(this.windowSweepStartTarget, _targetControlsPos, eased);
+      this.controls.target.x += arc * 1.45;
+      this.controls.target.y += arc * 0.22;
+      this.controls.target.z -= arc * 1.85;
+
+      if (rawT >= 1.0) {
+        this.camera.position.copy(_targetCamPos);
+        this.controls.target.copy(_targetControlsPos);
+        this.windowSweepActive = false;
+        this.cameraTransitionActive = false;
+      } else {
+        anyActive = true;
+      }
+    } else if (this.cameraTransitionActive) {
       const lambda = 6.5;
       this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _targetCamPos.x, lambda, dt);
       this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _targetCamPos.y, lambda, dt);
@@ -3376,6 +3459,41 @@ export class BookScene {
         this.controls.target.copy(_targetControlsPos);
         this.cameraTransitionActive = false;
       } else {
+        anyActive = true;
+      }
+    } else if (
+      this.activeCameraPreset === 'window-right' &&
+      !this.userHasOrbited &&
+      !this.snowGlobeOpen
+    ) {
+      // Physical 3D head-shift parallax revealing full multi-depth layer separation through Window 2
+      const pLambda = 5.0;
+      this.rightWindowParallaxCurrent.x = THREE.MathUtils.damp(
+        this.rightWindowParallaxCurrent.x,
+        this.rightWindowParallaxTarget.x,
+        pLambda,
+        dt,
+      );
+      this.rightWindowParallaxCurrent.y = THREE.MathUtils.damp(
+        this.rightWindowParallaxCurrent.y,
+        this.rightWindowParallaxTarget.y,
+        pLambda,
+        dt,
+      );
+      this.camera.position.set(
+        this.rightWindowBaseCamPos.x + Math.abs(this.rightWindowParallaxCurrent.x) * 0.06,
+        this.rightWindowBaseCamPos.y + this.rightWindowParallaxCurrent.y * 0.14,
+        this.rightWindowBaseCamPos.z + this.rightWindowParallaxCurrent.x * 0.44,
+      );
+      this.controls.target.set(
+        this.rightWindowBaseTarget.x,
+        this.rightWindowBaseTarget.y + this.rightWindowParallaxCurrent.y * 0.03,
+        this.rightWindowBaseTarget.z - this.rightWindowParallaxCurrent.x * 0.08,
+      );
+      if (
+        Math.abs(this.rightWindowParallaxCurrent.x - this.rightWindowParallaxTarget.x) > 0.004 ||
+        Math.abs(this.rightWindowParallaxCurrent.y - this.rightWindowParallaxTarget.y) > 0.004
+      ) {
         anyActive = true;
       }
     }
@@ -3408,6 +3526,24 @@ export class BookScene {
     if (this.windowRoomRig || this.troyRig || this.weatherRig || this.livingRig) {
       this.elapsedSec += dt;
       if (this.windowRoomRig) {
+        const shaderLambda = 5.4;
+        this.windowShaderParallaxCurrent.x = THREE.MathUtils.damp(
+          this.windowShaderParallaxCurrent.x,
+          this.windowShaderParallaxTarget.x,
+          shaderLambda,
+          dt,
+        );
+        this.windowShaderParallaxCurrent.y = THREE.MathUtils.damp(
+          this.windowShaderParallaxCurrent.y,
+          this.windowShaderParallaxTarget.y,
+          shaderLambda,
+          dt,
+        );
+        this.windowRoomRig.setWindowParallax(
+          this.windowShaderParallaxCurrent.x,
+          this.windowShaderParallaxCurrent.y,
+          this.activeCameraPreset === 'window-right',
+        );
         this.windowRoomRig.setOwlCameraPosition(
           this.camera.position.x,
           this.camera.position.y,
@@ -3485,6 +3621,12 @@ export class BookScene {
           this.lastOwlWingFlapping = owlWingFlapping;
           this.lastOwlWingFlapCount = owlWingFlapCount;
           this.callbacks.onOwlWingFlapChange?.(owlWingFlapping, owlWingFlapCount, flapSource);
+        }
+        const traffic = this.windowRoomRig.getCourtyardTrafficSnapshot();
+        const trafficKey = `${traffic.activeCount}:${traffic.backWindowCount}:${traffic.rightWindowCount}:${traffic.leadCarId}:${traffic.leadCarZone}`;
+        if (trafficKey !== this.lastTrafficKey) {
+          this.lastTrafficKey = trafficKey;
+          this.callbacks.onCourtyardTrafficChange?.(traffic);
         }
       }
       anyActive = true;

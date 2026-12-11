@@ -113,6 +113,146 @@ export function evaluateUnderWindowSnowBankY(
   return baseElevation + driftUndulation + flankPillow;
 }
 
+export const BUILDING_EXTERIOR_CORNER = {
+  x: 7.72,
+  z: -2.50,
+  backWallNearZ: EXTERIOR_LEDGE_LAYOUT.lowerBankNearZ, // -2.62
+  rightWallNearX: 7.78,
+  /** Tight corner wrap radius so snow hugs the building corner and clears the corner road bend (X≈9.42, Z≈-3.35) */
+  cornerSlopeSpan: 1.75,
+} as const;
+
+/**
+ * Corner-aware exterior under-window snowbank elevation that wraps smoothly around the
+ * L-shaped building corner `(X = 7.72, Z = -2.50)` down to `groundY` in open courtyard space,
+ * preventing either window's snowbank from overhanging, floating in mid-air, or poking into
+ * the courtyard road at the corner.
+ */
+export function evaluateCornerSafeSnowBankY(
+  worldX: number,
+  worldZ: number,
+  axis: 'back-window' | 'right-window',
+  u: number,
+  depthT: number,
+  topY: number,
+  groundY: number,
+): number {
+  const cu = clamp01(u);
+  const cd = clamp01(depthT);
+  const span = BUILDING_EXTERIOR_CORNER.cornerSlopeSpan;
+
+  let effDepthT = cd;
+  let flankCornerDamp = 1.0;
+
+  if (axis === 'back-window') {
+    const pastCornerX = Math.max(0, worldX - BUILDING_EXTERIOR_CORNER.x);
+    const outwardZ = Math.max(0, BUILDING_EXTERIOR_CORNER.backWallNearZ - worldZ);
+    const radialT = clamp01(Math.hypot(pastCornerX, outwardZ) / span);
+    effDepthT = Math.max(cd, radialT);
+    // Damp out right-flank pillow boost as we approach the building corner so snow never spikes upward
+    flankCornerDamp = 1 - smoothstep(5.4, BUILDING_EXTERIOR_CORNER.x, worldX);
+  } else {
+    // Right window bank: near the back corner (worldZ -> -2.62), smoothly match the exact same
+    // radial corner slope span & origin as Window 1 so both meshes meet flush and settle into groundY!
+    const pastCornerZ = Math.max(0, BUILDING_EXTERIOR_CORNER.backWallNearZ - worldZ);
+    const outwardX = Math.max(0, worldX - BUILDING_EXTERIOR_CORNER.x);
+    const cornerApproach = smoothstep(-0.85, BUILDING_EXTERIOR_CORNER.backWallNearZ, worldZ);
+    const radialCornerT = clamp01(Math.hypot(outwardX, pastCornerZ) / span);
+    effDepthT = Math.max(cd, cd * (1 - cornerApproach) + radialCornerT * cornerApproach);
+    if (pastCornerZ > 0) {
+      effDepthT = Math.max(effDepthT, radialCornerT);
+    }
+    flankCornerDamp = 1 - smoothstep(-0.2, BUILDING_EXTERIOR_CORNER.backWallNearZ, worldZ);
+  }
+
+  const slopeT = smoothstep(0.08, 0.96, effDepthT);
+  const baseElevation = topY + (groundY - topY) * Math.pow(slopeT, 1.25);
+
+  // World-space continuous snowdrift undulation so back-window and right-window snowbanks
+  // share the exact same elevation wave along the corner boundary (Z = -2.62), settling
+  // smoothly to 0 at the outer perimeter so edges tuck invisibly under courtyard snow.
+  const outerFade = 1 - smoothstep(0.76, 0.98, effDepthT);
+  const driftUndulation =
+    (0.095 * Math.sin(worldX * 0.52 + worldZ * 0.44 + 0.5) +
+      0.055 * Math.cos(worldX * 0.95 - worldZ * 0.82) +
+      0.035 * Math.sin(effDepthT * Math.PI * 1.8)) *
+    (1 - 0.55 * effDepthT) *
+    outerFade;
+
+  const isCornerSide =
+    (axis === 'back-window' && cu > 0.5) || (axis === 'right-window' && cu < 0.5);
+  const flankPillow =
+    Math.pow(Math.abs(cu - 0.5) * 2, 2.2) *
+    0.22 *
+    (1 - 0.35 * effDepthT) *
+    outerFade *
+    (isCornerSide ? flankCornerDamp : 1.0);
+
+  // Tuck far edge 4 cm below groundY so zero thin edge line ever peeks above the courtyard floor
+  const rimTuck = smoothstep(0.84, 1.0, effDepthT) * 0.04;
+
+  return baseElevation + driftUndulation + flankPillow - rimTuck;
+}
+
+export interface CourtyardGroundBounds {
+  minX: number;
+  maxX: number;
+  nearZ: number;
+  farZ: number;
+}
+
+/**
+ * Computes safe world-space X/Z bounds for the 3D back-courtyard snow floor.
+ * When the unified 180° panorama is active (`omitLegacyVista = true`), clamps the right edge
+ * strictly behind the exterior building corner (`X <= 7.72`) and behind the exterior wall
+ * (`Z <= -2.62`) so the rectangular ground mesh NEVER pokes into Window 2's snowy corner road.
+ */
+export function computeCourtyardGroundBounds(
+  windowCenterX: number,
+  groundWidth: number,
+  groundNearZ: number,
+  groundFarZ: number,
+  omitLegacyVista: boolean,
+): CourtyardGroundBounds {
+  const halfW = groundWidth * 0.5;
+  const minX = windowCenterX - halfW;
+  if (!omitLegacyVista) {
+    return { minX, maxX: windowCenterX + halfW, nearZ: groundNearZ, farZ: groundFarZ };
+  }
+  return {
+    minX,
+    maxX: BUILDING_EXTERIOR_CORNER.x - 0.04,
+    nearZ: Math.min(groundNearZ, BUILDING_EXTERIOR_CORNER.backWallNearZ),
+    farZ: groundFarZ,
+  };
+}
+
+/**
+ * Evaluates local Y displacement for the 3D back-courtyard snow floor so it undulates naturally
+ * behind Window 1 while tucking smoothly beneath the unified panorama near the exterior corner.
+ */
+export function evaluateCourtyardGroundOffsetY(
+  worldX: number,
+  localX: number,
+  localZ: number,
+  omitLegacyVista: boolean,
+): number {
+  const drift =
+    Math.sin(localX * 0.42 + localZ * 0.35) * 0.18 +
+    Math.cos(localX * 0.88 - localZ * 0.52) * 0.09 +
+    Math.sin(localZ * 0.65) * 0.11;
+
+  if (!omitLegacyVista) {
+    const edgeBank = Math.min(1, Math.abs(localX) / 14) * 0.25;
+    return drift + edgeBank;
+  }
+
+  // Only raise left flank snowbank; on the right corner side smoothly tuck beneath the unified panorama floor
+  const leftEdgeBank = localX < 0 ? Math.min(1, Math.abs(localX) / 14) * 0.25 : 0;
+  const cornerTuck = smoothstep(4.4, BUILDING_EXTERIOR_CORNER.x - 0.04, worldX);
+  return drift * (1 - cornerTuck * 0.85) + leftEdgeBank - cornerTuck * 1.85;
+}
+
 /**
  * Evaluates delicate frost-filigree intensity on the window glass pane.
  * Keeps the central panoramic viewing core crystal clear while framing corners and the

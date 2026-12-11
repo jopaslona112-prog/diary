@@ -188,6 +188,10 @@ export default function App() {
     loadWindowBirdSpecies(),
   );
   const [windowBirdPanelOpen, setWindowBirdPanelOpen] = useState<boolean>(false);
+  const [trafficActiveCount, setTrafficActiveCount] = useState<number>(1);
+  const [trafficBackCount, setTrafficBackCount] = useState<number>(0);
+  const [trafficRightCount, setTrafficRightCount] = useState<number>(0);
+  const [trafficLeadZone, setTrafficLeadZone] = useState<string>('approach-back');
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -346,6 +350,12 @@ export default function App() {
           sceneRef.current?.syncWindowBirdCareVisuals(mood.seedFillLevel, mood.waterSparkle);
           return next;
         });
+      },
+      onCourtyardTrafficChange: (snapshot) => {
+        setTrafficActiveCount(snapshot.activeCount);
+        setTrafficBackCount(snapshot.backWindowCount);
+        setTrafficRightCount(snapshot.rightWindowCount);
+        setTrafficLeadZone(snapshot.leadCarZone);
       },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
@@ -1047,6 +1057,10 @@ export default function App() {
       data-bird-phrase-count={birdPhraseCount}
       data-bird-trill-count={birdTrillCount}
       data-bird-last-trill={birdLastTrillKind}
+      data-traffic-active={trafficActiveCount}
+      data-traffic-back={trafficBackCount}
+      data-traffic-right={trafficRightCount}
+      data-traffic-lead-zone={trafficLeadZone}
       data-hud-collapsed={String(hudCollapsed)}
     >
       {/* Dedicated isolated WebGL canvas mount */}

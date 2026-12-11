@@ -28,14 +28,14 @@ export const SHARED_EXTERIOR_ALIGNMENT = {
   backBuildingBaseV: 0.71,
   backRoofRidgeV: 0.28,
   backHorizonV: 0.56,
-  /** Right-wall 5-story apartment backdrop geometry (CANVAS_H=864 with SKY_EXT_H=120) */
-  rightVistaWidthZ: 20.4,
-  rightVistaHeightY: 11.6,
-  rightVistaCenterY: 1.70,
-  /** Normalized top-down vFull landmarks on the right-window canvas */
-  rightBuildingBaseVFull: 0.677,
-  rightRoofPeakVFull: 0.366,
-  rightHorizonVFull: 0.631,
+  /** Right-wall ultra-HD 16:9 Russian winter courtyard panorama (Nano Banana 3 blue-hour edition) */
+  rightVistaWidthZ: 18.4,
+  rightVistaHeightY: 10.35,
+  rightVistaCenterY: 1.24,
+  /** Normalized top-down vFull landmarks on the 16:9 right-window panorama */
+  rightBuildingBaseVFull: 0.675,
+  rightRoofPeakVFull: 0.295,
+  rightHorizonVFull: 0.625,
 } as const;
 
 /**
@@ -164,8 +164,8 @@ export function evaluateRightPhotoRooflineV(u: number): number {
     const t = (cu - 0.362) / (0.592 - 0.362);
     return lerp(0.264, 0.526, t);
   }
-  // Right courtyard treeline horizon (sky peeks crisply behind the dark bare winter branches)
-  return 0.612;
+  // Right courtyard treeline horizon (keeps twilight sky strictly above the snowy yard & road)
+  return 0.562;
 }
 
 /**
@@ -191,9 +191,9 @@ export function evaluateRightPhotoSkyMask(
   const minC = Math.min(r, g, b);
   const chroma = maxC - minC;
 
-  // Overcast winter sky is bright (lum > 145) and low saturation (chroma < 32),
-  // whereas dark tree twigs, brick chimneys, and metal railings have lum < 130.
-  const lumGate = smoothstep(126, 166, lum);
+  // Overcast winter sky is bright (lum > 152) and low saturation (chroma < 32),
+  // whereas dark tree twigs, brick chimneys, and metal railings have lum < 118.
+  const lumGate = smoothstep(118, 152, lum);
   const chromaGate = 1 - smoothstep(24, 46, chroma);
 
   return aboveRoof * lumGate * chromaGate;

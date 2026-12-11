@@ -1,22 +1,21 @@
 import * as THREE from 'three';
 import { resolvePublicAssetUrl } from './assetUrl';
-import { sharpenRgbaPixels, warpQuadPixels } from './perspectiveWarp';
 import {
   evaluateRightVistaCurveX,
   RIGHT_WINDOW_BOUNDS,
-  RIGHT_WINDOW_PERSPECTIVE_QUAD,
   type RightWindowMood,
 } from './rightWindowMath';
 import {
-  evaluateHarmonizedRightVistaPixel,
+  evaluateHarmonizedBackVistaPixel,
   rgbToHexCss,
-  sampleSharedSkyGradient,
   SHARED_EXTERIOR_PALETTE,
 } from './windowHarmonyMath';
+import { createWindowParallaxMaterial } from './windowParallaxShader';
 import { createSnowField, stepSnowField, WINDOW_ROOM_BOUNDS, type SnowFieldData } from './snowMath';
 import {
+  BUILDING_EXTERIOR_CORNER,
   EXTERIOR_LEDGE_LAYOUT,
-  evaluateUnderWindowSnowBankY,
+  evaluateCornerSafeSnowBankY,
   evaluateWindowSnowHeight,
 } from './windowSnowMath';
 import { RIGHT_CURTAIN_LAYOUT } from './curtainMath';
@@ -67,6 +66,7 @@ export interface RightWindowRig {
   update: (dt: number, elapsedSec: number) => void;
   setMood: (mood: RightWindowMood) => void;
   setBloodMoon: (active: boolean) => void;
+  setParallaxShift: (nx: number, ny: number) => void;
   isBloodShadeActive: () => boolean;
   isBloodShadeAlive: () => boolean;
   getBloodShadeClickCount: () => number;
@@ -75,9 +75,10 @@ export interface RightWindowRig {
   disposables: Array<{ dispose: () => void }>;
 }
 
-const RIGHT_VISTA_ASSET_URL = resolvePublicAssetUrl(
-  'assets/aistudio/IMG_20261130_161942_142_5114ee0d.jpg',
-);
+const RIGHT_VISTA_ASSET_URL = new URL(
+  '../assets/images/window_two_courtyard_hd_1796921860233.jpg',
+  import.meta.url,
+).href;
 const BLOOD_MOON_RIGHT_SHADE_URL = resolvePublicAssetUrl(
   'assets/aistudio/image_3596386d.png',
 );
@@ -181,40 +182,44 @@ function createBloodMoonRightShadeTexture(
   return texture;
 }
 
-const CANVAS_W = 1280;
-const CANVAS_H = 864;
-const SKY_EXT_H = 120;
-const PHOTO_H = CANVAS_H - SKY_EXT_H; // 744
+const RIGHT_VISTA_W = 1920;
+const RIGHT_VISTA_H = 1080;
 
 /**
- * Builds the perspective-corrected, sharpened, mood-graded CanvasTexture for the right-side
- * window view from the user's real winter courtyard photograph.
+ * Builds the ultra-HD 1920×1080 mood-harmonized CanvasTexture for Window 2 directly from the
+ * Nano Banana 3 blue-hour Russian winter courtyard panorama (matching the user's real 5-story
+ * white panel courtyard with zero static cars, glowing evening windows, and receding streetlamps).
  */
 function createRightWindowVistaProcessor(
   anisotropy: number,
   onReady?: () => void,
+  isSoftwareGl: boolean = false,
 ): {
   texture: THREE.CanvasTexture;
   applyMood: (mood: RightWindowMood) => void;
 } {
+  const vistaW = isSoftwareGl ? 1280 : RIGHT_VISTA_W;
+  const vistaH = isSoftwareGl ? 720 : RIGHT_VISTA_H;
   const canvas = document.createElement('canvas');
-  canvas.width = CANVAS_W;
-  canvas.height = CANVAS_H;
-  const ctx = canvas.getContext('2d')!;
+  canvas.width = vistaW;
+  canvas.height = vistaH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
 
   let currentMood: RightWindowMood = 'lamp';
-  let baseWarpedRgb: Uint8ClampedArray | null = null;
-  let topSkyAvg: [number, number, number] = [196, 204, 214];
+  let loadedImg: HTMLImageElement | null = null;
+  let gradePixels: Uint8ClampedArray | null = null;
+  const gradeW = 1280;
+  const gradeH = 720;
 
   const paintFallback = (mood: RightWindowMood) => {
     const pal = SHARED_EXTERIOR_PALETTE[mood];
-    const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    const grad = ctx.createLinearGradient(0, 0, 0, vistaH);
     grad.addColorStop(0, rgbToHexCss(pal.zenith));
     grad.addColorStop(0.32, rgbToHexCss(pal.upper));
-    grad.addColorStop(0.58, rgbToHexCss(pal.horizon));
+    grad.addColorStop(0.62, rgbToHexCss(pal.horizon));
     grad.addColorStop(1, rgbToHexCss(pal.lower));
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    ctx.fillRect(0, 0, vistaW, vistaH);
   };
 
   paintFallback(currentMood);
@@ -223,131 +228,97 @@ function createRightWindowVistaProcessor(
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = anisotropy;
 
+  const applyFeatherMask = () => {
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+
+    const vAlpha = ctx.createLinearGradient(0, 0, 0, vistaH);
+    vAlpha.addColorStop(0.0, 'rgba(0,0,0,0)');
+    vAlpha.addColorStop(0.07, 'rgba(0,0,0,1)');
+    vAlpha.addColorStop(0.94, 'rgba(0,0,0,1)');
+    vAlpha.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = vAlpha;
+    ctx.fillRect(0, 0, vistaW, vistaH);
+
+    const hAlpha = ctx.createLinearGradient(0, 0, vistaW, 0);
+    hAlpha.addColorStop(0.0, 'rgba(0,0,0,0)');
+    hAlpha.addColorStop(0.06, 'rgba(0,0,0,1)');
+    hAlpha.addColorStop(0.94, 'rgba(0,0,0,1)');
+    hAlpha.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = hAlpha;
+    ctx.fillRect(0, 0, vistaW, vistaH);
+
+    ctx.restore();
+  };
+
   const renderGradedVista = (mood: RightWindowMood) => {
     currentMood = mood;
-    if (!baseWarpedRgb) {
+    if (!loadedImg) {
       paintFallback(mood);
       texture.needsUpdate = true;
       return;
     }
 
-    const outImg = ctx.createImageData(CANVAS_W, CANVAS_H);
-    const dst = outImg.data;
-    const src = baseWarpedRgb;
+    ctx.clearRect(0, 0, vistaW, vistaH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
-    // 1. Paint seamless upward sky extension (rows 0..SKY_EXT_H-1) sampled directly from the
-    //    exact shared exterior sky palette so the sky melts invisibly into the 360° sky dome!
-    for (let y = 0; y < SKY_EXT_H; y++) {
-      const vFull = y / CANVAS_H;
-      const sky = sampleSharedSkyGradient(Math.min(1, vFull / 0.64), mood);
-      const rowOff = y * CANVAS_W * 4;
-      for (let x = 0; x < CANVAS_W; x++) {
+    if (mood === 'lamp') {
+      // Zero-overhead native blue-hour render (instant startup!)
+      ctx.drawImage(loadedImg, 0, 0, vistaW, vistaH);
+      applyFeatherMask();
+      texture.needsUpdate = true;
+      return;
+    }
+
+    if (!gradePixels) {
+      const tmp = document.createElement('canvas');
+      tmp.width = gradeW;
+      tmp.height = gradeH;
+      const tCtx = tmp.getContext('2d', { willReadFrequently: true })!;
+      tCtx.drawImage(loadedImg, 0, 0, gradeW, gradeH);
+      gradePixels = tCtx.getImageData(0, 0, gradeW, gradeH).data;
+    }
+
+    const gradeCanvas = document.createElement('canvas');
+    gradeCanvas.width = gradeW;
+    gradeCanvas.height = gradeH;
+    const gCtx = gradeCanvas.getContext('2d')!;
+    const outImg = gCtx.createImageData(gradeW, gradeH);
+    const dst = outImg.data;
+    const src = gradePixels;
+
+    for (let y = 0; y < gradeH; y++) {
+      const vFull = y / (gradeH - 1);
+      const rowOff = y * gradeW * 4;
+      for (let x = 0; x < gradeW; x++) {
+        const u = x / (gradeW - 1);
         const idx = rowOff + x * 4;
-        dst[idx] = Math.round(sky[0]);
-        dst[idx + 1] = Math.round(sky[1]);
-        dst[idx + 2] = Math.round(sky[2]);
+        const [gr, gg, gb] = evaluateHarmonizedBackVistaPixel(
+          src[idx],
+          src[idx + 1],
+          src[idx + 2],
+          u,
+          vFull,
+          mood,
+        );
+        dst[idx] = gr;
+        dst[idx + 1] = gg;
+        dst[idx + 2] = gb;
         dst[idx + 3] = 255;
       }
     }
 
-    // 2. Harmonize the keystone-corrected, sharpened photograph (rows SKY_EXT_H..CANVAS_H-1)
-    //    with unified sky matting, facade/snow mood grading, warm evening road lantern reflection,
-    //    and real-pane-masked apartment window warmth
-    for (let py = 0; py < PHOTO_H; py++) {
-      const y = SKY_EXT_H + py;
-      const vFull = y / CANVAS_H;
-      const vPhoto = py / (PHOTO_H - 1);
-      const blendT = py < 18 ? py / 18 : 1;
-      const srcRowOff = py * CANVAS_W * 4;
-      const dstRowOff = y * CANVAS_W * 4;
-      const [sr, sg, sb] = topSkyAvg;
-      for (let x = 0; x < CANVAS_W; x++) {
-        const u = x / (CANVAS_W - 1);
-        const sIdx = srcRowOff + x * 4;
-        const r = blendT < 1 ? sr * (1 - blendT) + src[sIdx] * blendT : src[sIdx];
-        const g = blendT < 1 ? sg * (1 - blendT) + src[sIdx + 1] * blendT : src[sIdx + 1];
-        const b = blendT < 1 ? sb * (1 - blendT) + src[sIdx + 2] * blendT : src[sIdx + 2];
-        const [gr, gg, gb] = evaluateHarmonizedRightVistaPixel(r, g, b, u, vFull, vPhoto, mood);
-        const dIdx = dstRowOff + x * 4;
-        dst[dIdx] = gr;
-        dst[dIdx + 1] = gg;
-        dst[dIdx + 2] = gb;
-        dst[dIdx + 3] = 255;
-      }
-    }
-
-    ctx.putImageData(outImg, 0, 0);
-
-    // 3. Smooth 4-sided perimeter alpha feathering (matching back window) so top sky,
-    //    side flanks on oblique corner glances, and lower edge melt invisibly into the 360° sky dome
-    ctx.save();
-    ctx.globalCompositeOperation = 'destination-in';
-
-    const vAlpha = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
-    vAlpha.addColorStop(0.0, 'rgba(0,0,0,0)');
-    vAlpha.addColorStop((SKY_EXT_H * 0.92) / CANVAS_H, 'rgba(0,0,0,1)');
-    vAlpha.addColorStop(0.93, 'rgba(0,0,0,1)');
-    vAlpha.addColorStop(1.0, 'rgba(0,0,0,0)');
-    ctx.fillStyle = vAlpha;
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-
-    const hAlpha = ctx.createLinearGradient(0, 0, CANVAS_W, 0);
-    hAlpha.addColorStop(0.0, 'rgba(0,0,0,0)');
-    hAlpha.addColorStop(0.10, 'rgba(0,0,0,1)');
-    hAlpha.addColorStop(0.90, 'rgba(0,0,0,1)');
-    hAlpha.addColorStop(1.0, 'rgba(0,0,0,0)');
-    ctx.fillStyle = hAlpha;
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-
-    ctx.restore();
-
+    gCtx.putImageData(outImg, 0, 0);
+    ctx.drawImage(gradeCanvas, 0, 0, vistaW, vistaH);
+    applyFeatherMask();
     texture.needsUpdate = true;
   };
 
-  // Load user photo, apply projective keystone correction + crispness sharpen, then grade
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
-    const srcW = Math.min(img.naturalWidth || 1280, 1600);
-    const srcH = Math.min(img.naturalHeight || 960, 1200);
-    const srcCanvas = document.createElement('canvas');
-    srcCanvas.width = srcW;
-    srcCanvas.height = srcH;
-    const sCtx = srcCanvas.getContext('2d')!;
-    sCtx.drawImage(img, 0, 0, srcW, srcH);
-    const srcPixels = sCtx.getImageData(0, 0, srcW, srcH).data;
-
-    const warped = new Uint8ClampedArray(CANVAS_W * PHOTO_H * 4);
-    warpQuadPixels(
-      srcPixels,
-      srcW,
-      srcH,
-      RIGHT_WINDOW_PERSPECTIVE_QUAD,
-      warped,
-      CANVAS_W,
-      PHOTO_H,
-    );
-    sharpenRgbaPixels(warped, CANVAS_W, PHOTO_H, 0.14);
-
-    // Sample average clean overcast winter sky color from the top band (skipping top-left power wires)
-    let sumR = 0;
-    let sumG = 0;
-    let sumB = 0;
-    let count = 0;
-    for (let y = 4; y < 22; y++) {
-      for (let x = Math.floor(CANVAS_W * 0.36); x < Math.floor(CANVAS_W * 0.88); x += 4) {
-        const i = (y * CANVAS_W + x) * 4;
-        sumR += warped[i];
-        sumG += warped[i + 1];
-        sumB += warped[i + 2];
-        count++;
-      }
-    }
-    if (count > 0) {
-      topSkyAvg = [sumR / count, sumG / count, sumB / count];
-    }
-
-    baseWarpedRgb = warped;
+    loadedImg = img;
     renderGradedVista(currentMood);
     onReady?.();
   };
@@ -357,6 +328,56 @@ function createRightWindowVistaProcessor(
     texture,
     applyMood: renderGradedVista,
   };
+}
+
+/** Generates a crisp procedural pale birch-bark texture with organic horizontal lenticel bands. */
+function createBirchBarkTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#d4dce6';
+  ctx.fillRect(0, 0, 128, 256);
+
+  for (let y = 0; y < 256; y += 7) {
+    const shade = 205 + ((y * 19) % 24);
+    ctx.fillStyle = `rgb(${shade}, ${shade + 4}, ${shade + 10})`;
+    ctx.fillRect(0, y, 128, 4);
+  }
+  for (let i = 0; i < 42; i++) {
+    const x = (i * 37) % 108;
+    const y = (i * 23) % 248;
+    const w = 14 + ((i * 13) % 26);
+    const h = 2 + (i % 3);
+    ctx.fillStyle = i % 3 === 0 ? '#2b323d' : '#4a5362';
+    ctx.fillRect(x, y, w, h);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** Generates a soft warm radial glow sprite texture for the 3D courtyard streetlamp lantern & snow pool. */
+function createStreetlampGlowTexture(inner: string, mid: string, outer: string): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size * 0.5;
+  const grad = ctx.createRadialGradient(half, half, 2, half, half, half);
+  grad.addColorStop(0.0, inner);
+  grad.addColorStop(0.36, mid);
+  grad.addColorStop(1.0, outer);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 /**
@@ -369,6 +390,8 @@ export function createRightSideWindow(
   materials: RightWindowSharedMaterials,
   anisotropy: number,
   onTextureReady?: () => void,
+  isSoftwareGl: boolean = false,
+  omitLegacyVista: boolean = false,
 ): RightWindowRig {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -1217,19 +1240,33 @@ export function createRightSideWindow(
   shadeHemGroup.position.set(0, shadeTopY, shadeZ + 0.008);
   winFrame.add(shadeHemGroup);
 
-  // 4. Sculpted 3D under-window exterior snowbank sloping smoothly out toward the snowy street in the photo
+  // 4. Sculpted 3D under-window exterior snowbank cleanly bounded at the building corner (Z >= -2.62)
+  //    so it NEVER juts out or floats in mid-air behind Window 1's exterior corner!
   const bankDepth = Math.abs(snowBankFarX - snowBankNearX);
-  const bankWidth = windowW + 9.2;
-  const bankGeo = trackGeo(new THREE.PlaneGeometry(bankWidth, bankDepth, 36, 16));
+  const bankMinWorldZ = BUILDING_EXTERIOR_CORNER.backWallNearZ; // -2.62 (meets Window 1's corner bank seamlessly)
+  const bankMaxWorldZ = centerZ + windowW * 0.5 + 5.1;
+  const bankWidth = bankMaxWorldZ - bankMinWorldZ;
+  const bankCenterWorldZ = (bankMinWorldZ + bankMaxWorldZ) * 0.5;
+  const bankCenterWorldX = (snowBankNearX + snowBankFarX) * 0.5;
+  const bankGeo = trackGeo(new THREE.PlaneGeometry(bankWidth, bankDepth, 44, 18));
   bankGeo.rotateX(-Math.PI / 2);
   const bPos = bankGeo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < bPos.count; i++) {
-    const bx = bPos.getX(i);
-    const bz = bPos.getZ(i);
+    const bx = bPos.getX(i); // local +X in winFrame = world +Z
+    const bz = bPos.getZ(i); // local +Z is near window (world -X), local -Z is outward (world +X)
+    const worldZ = bankCenterWorldZ + bx;
+    const worldX = bankCenterWorldX - bz;
     const u = (bx + bankWidth * 0.5) / bankWidth;
-    // local +Z is near the window, local -Z is outward toward the vista
     const depthT = 1 - (bz + bankDepth * 0.5) / bankDepth;
-    const elevY = evaluateUnderWindowSnowBankY(u, depthT, snowBankTopY, snowBankFarY);
+    const elevY = evaluateCornerSafeSnowBankY(
+      worldX,
+      worldZ,
+      'right-window',
+      u,
+      depthT,
+      snowBankTopY,
+      snowBankFarY,
+    );
     bPos.setY(i, elevY);
   }
   bPos.needsUpdate = true;
@@ -1242,11 +1279,15 @@ export function createRightSideWindow(
     }),
   );
   const underWindowSnowBank = new THREE.Mesh(bankGeo, snowBankMat);
-  underWindowSnowBank.position.set(0, 0, -((snowBankNearX + snowBankFarX) * 0.5 - wallInnerX));
+  underWindowSnowBank.position.set(
+    bankCenterWorldZ - centerZ,
+    0,
+    -(bankCenterWorldX - wallInnerX),
+  );
   winFrame.add(underWindowSnowBank);
 
   // 5. Gently Concave Perspective-Processed Winter Courtyard Cyclorama (real 3D depth outside the glass!)
-  const vistaProcessor = createRightWindowVistaProcessor(anisotropy, onTextureReady);
+  const vistaProcessor = createRightWindowVistaProcessor(anisotropy, onTextureReady, isSoftwareGl);
   trackTex(vistaProcessor.texture);
 
   const vistaGeo = trackGeo(new THREE.PlaneGeometry(vistaWidthZ, vistaHeightY, 44, 16));
@@ -1263,18 +1304,25 @@ export function createRightSideWindow(
   vPos.needsUpdate = true;
   vistaGeo.computeVertexNormals();
 
-  const vistaMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      map: vistaProcessor.texture,
-      transparent: true,
-      depthWrite: false,
-      fog: false,
-    }),
-  );
+  const vistaParallax = createWindowParallaxMaterial({
+    kind: 'right-street',
+    colorMap: vistaProcessor.texture,
+    textureWidth: isSoftwareGl ? 1280 : RIGHT_VISTA_W,
+    textureHeight: isSoftwareGl ? 720 : RIGHT_VISTA_H,
+    parallaxScale: 0.005,
+    sharpenStrength: 0.28,
+    clarityBoost: 0.08,
+    depthHazeColor: SHARED_EXTERIOR_PALETTE.lamp.mistHex,
+    depthHazeStrength: 0.13,
+    tintColor: 0xffffff,
+    isSoftwareGl,
+  });
+  trackTex(vistaParallax.depthTexture);
+  const vistaMat = trackMat(vistaParallax.material);
   const vistaMesh = new THREE.Mesh(vistaGeo, vistaMat);
   vistaMesh.position.set(0, vistaCenterY, -baseLocalDepth);
   vistaMesh.renderOrder = 0;
+  vistaMesh.visible = !omitLegacyVista;
   winFrame.add(vistaMesh);
 
   // 5b. Matching mid-depth translucent winter mist veil & exterior top icicles (echoes back window depth)
@@ -1303,7 +1351,7 @@ export function createRightSideWindow(
     }),
   );
   const rightMistPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(14.0, 7.6)), rightMistMat);
-  rightMistPlane.position.set(0, 0.85, -3.65);
+  rightMistPlane.position.set(0, 0.85, -5.45);
   rightMistPlane.renderOrder = 1;
   winFrame.add(rightMistPlane);
 
@@ -1352,6 +1400,247 @@ export function createRightSideWindow(
   const rightSnowPoints = new THREE.Points(snowGeo, rightSnowMat);
   rightSnowPoints.renderOrder = 3;
   group.add(rightSnowPoints);
+
+  // 6b. Multi-Layer 3D Parallax Exterior Courtyard Diorama (X = 9.2 .. 12.4, between glass & panorama)
+  //     Creates genuine volumetric depth & foreground occlusion parallax as cars glide past!
+  const parallaxDiorama = new THREE.Group();
+  group.add(parallaxDiorama);
+
+  const birchBarkTex = trackTex(createBirchBarkTexture());
+  const lampHaloTex = trackTex(
+    createStreetlampGlowTexture(
+      'rgba(255, 240, 196, 0.92)',
+      'rgba(255, 198, 118, 0.42)',
+      'rgba(255, 176, 86, 0.0)',
+    ),
+  );
+  const snowPoolTex = trackTex(
+    createStreetlampGlowTexture(
+      'rgba(255, 212, 142, 0.56)',
+      'rgba(255, 190, 112, 0.24)',
+      'rgba(255, 176, 94, 0.0)',
+    ),
+  );
+
+  const parallaxSnowMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xc8daf0,
+      emissive: 0x3b567e,
+      emissiveIntensity: 0.24,
+      roughness: 0.90,
+      metalness: 0.02,
+      fog: false,
+    }),
+  );
+  const birchBarkMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xc2d4ea,
+      map: birchBarkTex,
+      emissive: 0x263a5a,
+      emissiveIntensity: 0.18,
+      roughness: 0.86,
+      metalness: 0.02,
+      fog: false,
+    }),
+  );
+  const darkTwigMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x2b3648,
+      roughness: 0.88,
+      metalness: 0.04,
+      fog: false,
+    }),
+  );
+  const weatheredTimberMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x363d4a,
+      roughness: 0.86,
+      metalness: 0.06,
+      fog: false,
+    }),
+  );
+  const ironPoleMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e2632,
+      roughness: 0.52,
+      metalness: 0.72,
+      fog: false,
+    }),
+  );
+  const lampBulbMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffe6b0,
+      fog: false,
+    }),
+  );
+  const lampHaloMat = trackMat(
+    new THREE.SpriteMaterial({
+      map: lampHaloTex,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    }),
+  );
+  const lampSnowPoolMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: snowPoolTex,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    }),
+  );
+
+  // Layer A (X=9.28, Z=-2.32): Grounded near-left corner snowdrift seated flush into the snowbank slope
+  const leftCornerGroup = new THREE.Group();
+  leftCornerGroup.position.set(9.28, -1.10, -2.32);
+
+  const leftDrift = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.95, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+    parallaxSnowMat,
+  );
+  leftDrift.scale.set(1.15, 0.42, 1.35);
+  leftCornerGroup.add(leftDrift);
+
+  if (!omitLegacyVista) {
+    const birchTrunk = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.036, 0.062, 3.85, 10)),
+      birchBarkMat,
+    );
+    birchTrunk.position.set(0, 1.90, 0);
+    birchTrunk.rotation.z = 0.03;
+    leftCornerGroup.add(birchTrunk);
+
+    const limbGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.020, 1.15, 6));
+    const branchSpecs: ReadonlyArray<{ y: number; rotZ: number; rotY: number; scale: number }> = [
+      { y: 1.55, rotZ: 0.58, rotY: 0.35, scale: 0.85 },
+      { y: 1.95, rotZ: -0.52, rotY: 1.15, scale: 0.92 },
+      { y: 2.38, rotZ: 0.46, rotY: -0.45, scale: 1.05 },
+      { y: 2.75, rotZ: -0.48, rotY: 0.85, scale: 0.88 },
+      { y: 3.12, rotZ: 0.42, rotY: 1.65, scale: 0.72 },
+    ];
+    for (const br of branchSpecs) {
+      const limb = new THREE.Mesh(limbGeo, darkTwigMat);
+      limb.position.set(0, br.y, 0);
+      limb.rotation.y = br.rotY;
+      limb.rotation.z = br.rotZ;
+      limb.scale.setScalar(br.scale);
+      limb.translateY(0.42 * br.scale);
+      leftCornerGroup.add(limb);
+    }
+  }
+  parallaxDiorama.add(leftCornerGroup);
+
+  // Layer B (X=9.55..9.90, Z=+2.68..+3.95): Foreground right snow-capped courtyard timber bollards & iron rail
+  // Peeks cleanly above the exterior window snowdrift closer than the receding road for true occlusion parallax!
+  const bollardPostGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.044, 0.56, 10));
+  const bollardCapGeo = trackGeo(new THREE.SphereGeometry(0.052, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52));
+  const bollardPoints: ReadonlyArray<[number, number, number]> = [
+    [9.55, -0.34, 2.68],
+    [9.72, -0.32, 3.30],
+    [9.90, -0.30, 3.92],
+  ];
+  for (const [bx, by, bz] of bollardPoints) {
+    const postGrp = new THREE.Group();
+    postGrp.position.set(bx, by, bz);
+
+    const post = new THREE.Mesh(bollardPostGeo, weatheredTimberMat);
+    post.position.y = 0.28;
+    postGrp.add(post);
+
+    const snowCap = new THREE.Mesh(bollardCapGeo, parallaxSnowMat);
+    snowCap.scale.set(1.06, 0.65, 1.06);
+    snowCap.position.y = 0.55;
+    postGrp.add(snowCap);
+
+    parallaxDiorama.add(postGrp);
+  }
+
+  // Subtle weathered wrought-iron guard rail linking the foreground snow-capped courtyard posts
+  const railCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(9.55, 0.08, 2.68),
+    new THREE.Vector3(9.72, 0.06, 3.30),
+    new THREE.Vector3(9.90, 0.11, 3.92),
+  ]);
+  const bollardRail = new THREE.Mesh(
+    trackGeo(new THREE.TubeGeometry(railCurve, 14, 0.012, 6, false)),
+    ironPoleMat,
+  );
+  parallaxDiorama.add(bollardRail);
+
+  // Layer C (X=11.55, Z=+4.38): Mid-right sculpted 3D cast-iron Russian courtyard streetlamp with warm snow glow
+  const rightLampGroup = new THREE.Group();
+  rightLampGroup.position.set(11.55, -0.44, 4.38);
+
+  const lampPlinth = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.056, 0.082, 0.44, 12)),
+    ironPoleMat,
+  );
+  lampPlinth.position.y = 0.22;
+  rightLampGroup.add(lampPlinth);
+
+  const lampShaft = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.026, 0.046, 2.12, 12)),
+    ironPoleMat,
+  );
+  lampShaft.position.y = 1.44;
+  rightLampGroup.add(lampShaft);
+
+  const lampArmCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 2.42, 0),
+    new THREE.Vector3(0.03, 2.68, -0.22),
+    new THREE.Vector3(0.05, 2.60, -0.52),
+  ]);
+  const lampArm = new THREE.Mesh(
+    trackGeo(new THREE.TubeGeometry(lampArmCurve, 14, 0.017, 8, false)),
+    ironPoleMat,
+  );
+  rightLampGroup.add(lampArm);
+
+  const lampHood = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.135, 0.078, 14)),
+    ironPoleMat,
+  );
+  lampHood.position.set(0.05, 2.58, -0.54);
+  rightLampGroup.add(lampHood);
+
+  const lampHoodSnow = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.112, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.44)),
+    parallaxSnowMat,
+  );
+  lampHoodSnow.scale.set(1.0, 0.34, 1.0);
+  lampHoodSnow.position.set(0.05, 2.61, -0.54);
+  rightLampGroup.add(lampHoodSnow);
+
+  const lampBulb = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.054, 10, 8)), lampBulbMat);
+  lampBulb.position.set(0.05, 2.52, -0.54);
+  rightLampGroup.add(lampBulb);
+
+  const rightLampHalo = new THREE.Sprite(lampHaloMat);
+  rightLampHalo.position.set(0.05, 2.50, -0.54);
+  rightLampHalo.scale.set(1.26, 1.26, 1);
+  rightLampHalo.renderOrder = 3;
+  rightLampGroup.add(rightLampHalo);
+
+  const rightLampSnowPool = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(2.35, 2.10)),
+    lampSnowPoolMat,
+  );
+  rightLampSnowPool.rotation.x = -Math.PI * 0.5;
+  rightLampSnowPool.position.set(0.08, 0.08, -0.62);
+  rightLampSnowPool.renderOrder = 2;
+  rightLampGroup.add(rightLampSnowPool);
+  const lampBaseDrift = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.42, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+    parallaxSnowMat,
+  );
+  lampBaseDrift.scale.set(1.25, 0.34, 1.35);
+  lampBaseDrift.position.set(0, -0.02, 0);
+  rightLampGroup.add(lampBaseDrift);
+  parallaxDiorama.add(rightLampGroup);
 
   // Subtle cool winter daylight / blue-hour bounce entering through the right window glass
   const rightWindowFill = new THREE.PointLight(0x98bde8, 1.05, 9.5, 1.6);
@@ -1466,8 +1755,14 @@ export function createRightSideWindow(
     }
 
     if (isBlood) {
-      vistaMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
+      vistaParallax.setTintHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
+      vistaParallax.setDepthHaze(BLOOD_MOON_SCENE_PALETTE.mistTint, 0.18);
       snowBankMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowBankTint);
+      parallaxSnowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowBankTint);
+      parallaxSnowMat.emissive.setHex(0x4a1824);
+      lampHaloMat.opacity = 0.82;
+      lampSnowPoolMat.opacity = 0.48;
+      lampBulbMat.color.setHex(0xffc88a);
       rightMistMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.mistTint);
       rightMistMat.opacity = BLOOD_MOON_SCENE_PALETTE.mistOpacity;
       rightSnowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowFlakeColor);
@@ -1476,21 +1771,38 @@ export function createRightSideWindow(
       rightWindowFill.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowMoonFill);
       baseRightFillIntensity = 2.05;
     } else {
-      vistaMat.color.setHex(0xffffff);
+      vistaParallax.setTintHex(0xffffff);
+      vistaParallax.setDepthHaze(pal.mistHex, mood === 'twilight' ? 0.17 : mood === 'daylight' ? 0.11 : 0.14);
       snowBankMat.color.setHex(pal.snowBankHex);
+      parallaxSnowMat.color.setHex(pal.snowBankHex);
       rightMistMat.color.setHex(pal.mistHex);
       rightMistMat.opacity = pal.mistOpacity;
       rightSnowMat.color.setHex(0xf4f8ff);
       icicleMat.color.setHex(0xdbe9fb);
       if (mood === 'daylight') {
+        parallaxSnowMat.emissive.setHex(0x9fb2c8);
+        parallaxSnowMat.emissiveIntensity = 0.34;
+        lampHaloMat.opacity = 0.08;
+        lampSnowPoolMat.opacity = 0.04;
+        lampBulbMat.color.setHex(0xe8edf4);
         rightWindowFill.color.setHex(0xdceafa);
         baseRightFillIntensity = 1.55;
         rightSnowMat.opacity = 0.92;
       } else if (mood === 'twilight') {
+        parallaxSnowMat.emissive.setHex(0x363d6e);
+        parallaxSnowMat.emissiveIntensity = 0.22;
+        lampHaloMat.opacity = 0.88;
+        lampSnowPoolMat.opacity = 0.56;
+        lampBulbMat.color.setHex(0xffe09c);
         rightWindowFill.color.setHex(0x8884d8);
         baseRightFillIntensity = 1.15;
         rightSnowMat.opacity = 0.88;
       } else {
+        parallaxSnowMat.emissive.setHex(0x3b567e);
+        parallaxSnowMat.emissiveIntensity = 0.24;
+        lampHaloMat.opacity = 0.78;
+        lampSnowPoolMat.opacity = 0.50;
+        lampBulbMat.color.setHex(0xffe6b0);
         rightWindowFill.color.setHex(0x8cb5ec);
         baseRightFillIntensity = 1.08;
         rightSnowMat.opacity = 0.92;
@@ -1536,6 +1848,7 @@ export function createRightSideWindow(
   };
 
   const update = (dt: number, elapsedSec: number) => {
+    vistaParallax.setTime(elapsedSec);
     stepSnowField(rightSnowField, dt, elapsedSec);
     snowPosAttr.needsUpdate = true;
 
@@ -1587,6 +1900,7 @@ export function createRightSideWindow(
     update,
     setMood,
     setBloodMoon,
+    setParallaxShift: vistaParallax.setParallaxShift,
     isBloodShadeActive,
     isBloodShadeAlive: () => shadeAliveState.alive,
     getBloodShadeClickCount: () => shadeAliveState.clickCount,
