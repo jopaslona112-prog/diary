@@ -24,6 +24,8 @@ import {
   createCourtyardTrafficRig,
   type CourtyardTrafficSnapshot,
 } from './courtyardTrafficRig';
+import type { ScenePerformanceBudget } from './performanceProfile';
+import { createStudioBookshelfGarland } from './studioBookshelfGarland';
 
 export type RoomLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -36,6 +38,8 @@ export interface CozyWindowRoomRig {
   update: (dt: number, elapsedSec: number, idleDt?: number) => void;
   setMood: (mood: RoomLightingMood) => void;
   setBloodMoon: (active: boolean) => void;
+  setStudioMode: (active: boolean) => void;
+  setReducedMotion: (reduced: boolean) => void;
   setMoonHovered: (hovered: boolean) => void;
   setPixelRatio: (pixelRatio: number) => void;
   setWindowParallax: (nx: number, ny: number, lockWorldForRightWindow?: boolean) => void;
@@ -879,7 +883,12 @@ export function createCozyWindowRoom(
   onTextureReady?: () => void,
   pixelRatio: number = 1,
   isSoftwareGl: boolean = false,
+  perfBudget?: ScenePerformanceBudget,
 ): CozyWindowRoomRig {
+  const enableSecondaryFillLights = perfBudget?.enableSecondaryFillLights ?? true;
+  const backWindowSnowCount = perfBudget?.backWindowSnowCount ?? 420;
+  const rightWindowSnowCount = perfBudget?.rightWindowSnowCount ?? 220;
+  const indoorDustCount = perfBudget?.indoorDustCount ?? 240;
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
@@ -1708,6 +1717,19 @@ export function createCozyWindowRoom(
   );
   root.add(garlandWire);
 
+  // 5b. Handcrafted oiled-walnut studio bookshelf with animated twinkling perimeter garlands
+  const studioBookshelfGarland = createStudioBookshelfGarland({
+    woodTrimMat,
+    sillWoodMat,
+    brassMat,
+    warmGlowTex,
+    enablePointLight: enableSecondaryFillLights,
+    initialStudioMode: true,
+    initialReducedMotion: false,
+  });
+  root.add(studioBookshelfGarland.root);
+  disposables.push(...studioBookshelfGarland.disposables);
+
   // 6. Cozy windowsill candle ensembles (layered pillar & amber-glass candles replacing the tiny mug)
   const sillTopY = windowSillY + 0.042;
   const amberJarMat = trackMat(
@@ -1823,14 +1845,26 @@ export function createCozyWindowRoom(
   addCandle(windowRightX - 1.56, wallFrontZ - 0.13, 0.094, 0.31, 'cream', 5.2);
   addCandle(windowRightX - 1.28, wallFrontZ - 0.08, 0.082, 0.19, 'jar', 0.9);
 
-  // Two warm coordinated candlelight point lights bathing the entire sill & window alcove in golden hygge glow
-  const leftCandleGlow = new THREE.PointLight(0xffa64a, 1.55, 5.2, 1.55);
-  leftCandleGlow.position.set(windowLeftX + 0.88, sillTopY + 0.42, wallFrontZ + 0.06);
+  // Warm coordinated candlelight point light(s) bathing the sill & window alcove in golden hygge glow
+  // On mobile GPUs, merge the two sill PointLights into one wider centered glow to halve per-pixel PointLight cost
+  const leftCandleGlow = new THREE.PointLight(
+    0xffa64a,
+    enableSecondaryFillLights ? 1.55 : 1.85,
+    enableSecondaryFillLights ? 5.2 : 6.8,
+    1.55,
+  );
+  leftCandleGlow.position.set(
+    enableSecondaryFillLights ? windowLeftX + 0.88 : windowCenterX,
+    sillTopY + 0.42,
+    wallFrontZ + 0.06,
+  );
   root.add(leftCandleGlow);
 
   const rightCandleGlow = new THREE.PointLight(0xffa94f, 1.45, 5.2, 1.55);
   rightCandleGlow.position.set(windowRightX - 1.48, sillTopY + 0.38, wallFrontZ + 0.06);
-  root.add(rightCandleGlow);
+  if (enableSecondaryFillLights) {
+    root.add(rightCandleGlow);
+  }
 
   // 7. Frosted window glass pane
   const frostTex = trackTex(createFrostedGlassTexture());
@@ -1857,17 +1891,30 @@ export function createCozyWindowRoom(
   root.add(exteriorDiorama.group);
   disposables.push(...exteriorDiorama.disposables);
 
-  const unifiedPanorama = createUnifiedCourtyardPanorama(anisotropy, onTextureReady, isSoftwareGl);
+  const unifiedPanorama = createUnifiedCourtyardPanorama(
+    anisotropy,
+    onTextureReady,
+    isSoftwareGl,
+    {
+      useCompactResolution: perfBudget?.useCompactPanoramaResolution ?? isSoftwareGl,
+      useLightShader: perfBudget?.useLightPanoramaShader ?? isSoftwareGl,
+    },
+  );
   root.add(unifiedPanorama.group);
   disposables.push(...unifiedPanorama.disposables);
 
   // 8b. Multi-depth photorealistic Nano Banana 3 volumetric winter spruces, bare trees & snowy shrubs
-  const volumetricLayers = createVolumetricCourtyardLayers(anisotropy, onTextureReady, isSoftwareGl);
+  const volumetricLayers = createVolumetricCourtyardLayers(
+    anisotropy,
+    onTextureReady,
+    isSoftwareGl,
+    perfBudget?.chromaKeyMaxDim,
+  );
   root.add(volumetricLayers.group);
   disposables.push(...volumetricLayers.disposables);
 
   // 9. Multi-depth animated 3D falling snow strictly outside the panoramic window glass
-  const snowField: SnowFieldData = createSnowField(420, WINDOW_ROOM_BOUNDS.snowBounds);
+  const snowField: SnowFieldData = createSnowField(backWindowSnowCount, WINDOW_ROOM_BOUNDS.snowBounds);
   const snowGeo = trackGeo(new THREE.BufferGeometry());
   const snowPosAttr = new THREE.BufferAttribute(snowField.positions, 3);
   snowPosAttr.setUsage(THREE.DynamicDrawUsage);
@@ -1921,6 +1968,10 @@ export function createCozyWindowRoom(
     onTextureReady,
     isSoftwareGl,
     true,
+    {
+      snowCount: rightWindowSnowCount,
+      enableFillLight: enableSecondaryFillLights,
+    },
   );
   root.add(rightWindow.group);
   curtainHitMeshes.push(...rightWindow.curtainHitMeshes);
@@ -1932,7 +1983,7 @@ export function createCozyWindowRoom(
   disposables.push(...courtyardTraffic.disposables);
 
   // 9b. Floating warm indoor dust motes & soft golden air-light particles illuminating room depth
-  const ambientDust = createAmbientDustMotes(pixelRatio, 240);
+  const ambientDust = createAmbientDustMotes(pixelRatio, indoorDustCount);
   root.add(ambientDust.points);
   disposables.push(...ambientDust.disposables);
 
@@ -2073,11 +2124,13 @@ export function createCozyWindowRoom(
     rightWindow.setMood(mood);
     courtyardTraffic.setMood(mood);
     ambientDust.setMood(mood);
+    studioBookshelfGarland.setMood(mood);
     applyRoomAppearance();
   };
 
   const setBloodMoon = (active: boolean) => {
     bloodMoonActive = active && currentMood === 'twilight';
+    studioBookshelfGarland.setBloodMoon(bloodMoonActive);
     applyRoomAppearance();
   };
 
@@ -2091,6 +2144,7 @@ export function createCozyWindowRoom(
     volumetricLayers.update(elapsedSec);
     rightWindow.update(dt, elapsedSec);
     courtyardTraffic.update(dt, elapsedSec);
+    studioBookshelfGarland.update(dt, elapsedSec);
 
     // Smooth spring animation whenever curtains are opening or closing
     const targetClose = curtainsClosed ? 1 : 0;
@@ -2135,6 +2189,8 @@ export function createCozyWindowRoom(
     update,
     setMood,
     setBloodMoon,
+    setStudioMode: studioBookshelfGarland.setStudioMode,
+    setReducedMotion: studioBookshelfGarland.setReducedMotion,
     setMoonHovered: exteriorDiorama.setMoonHovered,
     setPixelRatio: (dpr: number) => {
       ambientDust.setPixelRatio(dpr);

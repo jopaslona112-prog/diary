@@ -5,25 +5,22 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  CloudRain,
   Compass,
   ImagePlus,
   LampDesk,
   Moon,
   SlidersHorizontal,
-  Snowflake,
   Sun,
   Volume1,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { CameraPresetId, LightingMoodId, WeatherOverlayMode } from '../book/BookScene';
+import type { CameraPresetId, LightingMoodId } from '../book/BookScene';
 import type { SpreadMeta } from '../book/bookData';
 import {
   DESKTOP_CAMERA_PRESETS,
   LIGHTING_LABELS,
   MOBILE_CAMERA_PRESETS,
-  WEATHER_LABELS,
   getAtmosphereSummaryLabel,
   getCameraPresetLabel,
   toggleDockPopover,
@@ -35,7 +32,6 @@ interface ControlDockProps {
   spreadMetas: SpreadMeta[];
   cameraPreset: CameraPresetId;
   lightingMood: LightingMoodId;
-  weatherMode: WeatherOverlayMode;
   curtainsClosed: boolean;
   audioEnabled: boolean;
   audioVolume: number;
@@ -44,6 +40,7 @@ interface ControlDockProps {
   spotifyEmbedUrl: string | null;
   spotifyEmbedOpen: boolean;
   collapsed: boolean;
+  viewTransitionSeq?: number;
   showAddPage?: boolean;
   onSelectSpread: (spread: number) => void;
   onPrev: () => void;
@@ -52,7 +49,6 @@ interface ControlDockProps {
   onToggleSpotifyEmbed: () => void;
   onCameraPreset: (preset: CameraPresetId) => void;
   onLightingMood: (mood: LightingMoodId) => void;
-  onWeatherMode: (mode: WeatherOverlayMode) => void;
   onToggleCurtains: () => void;
   onToggleAudio: () => void;
   onVolumeChange: (volume: number) => void;
@@ -116,14 +112,12 @@ const CurtainIcon: React.FC<{ closed: boolean; className?: string }> = ({ closed
 );
 
 const LIGHTING_ORDER: readonly LightingMoodId[] = ['lamp', 'daylight', 'twilight'];
-const WEATHER_ORDER: readonly WeatherOverlayMode[] = ['none', 'snow', 'rain'];
 
 export const ControlDock: React.FC<ControlDockProps> = ({
   currentSpread,
   spreadMetas,
   cameraPreset,
   lightingMood,
-  weatherMode,
   curtainsClosed,
   audioEnabled,
   audioVolume,
@@ -132,6 +126,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   spotifyEmbedUrl,
   spotifyEmbedOpen,
   collapsed,
+  viewTransitionSeq = 0,
   showAddPage = false,
   onSelectSpread,
   onPrev,
@@ -140,7 +135,6 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onToggleSpotifyEmbed,
   onCameraPreset,
   onLightingMood,
-  onWeatherMode,
   onToggleCurtains,
   onToggleAudio,
   onVolumeChange,
@@ -164,14 +158,18 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const showSpotifyButton = pageAlive && Boolean(spotifyEmbedUrl);
   const effectiveVolumePercent = audioEnabled ? Math.round(audioVolume * 100) : 0;
   const cameraLabel = getCameraPresetLabel(cameraPreset);
-  const atmosphereLabel = getAtmosphereSummaryLabel(lightingMood, weatherMode);
+  const atmosphereLabel = getAtmosphereSummaryLabel(lightingMood);
 
-  // Close popovers on collapse, outside click, or Escape
+  // Close popovers on collapse, camera angle change, outside click, or Escape
   useEffect(() => {
     if (collapsed) {
       setActivePopover('none');
     }
   }, [collapsed]);
+
+  useEffect(() => {
+    setActivePopover('none');
+  }, [cameraPreset]);
 
   useEffect(() => {
     if (activePopover === 'none') return;
@@ -231,7 +229,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   return (
     <div
       ref={dockRef}
-      className="fixed bottom-0 md:bottom-5 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center pointer-events-none px-3 md:px-0 max-w-full"
+      className="fixed bottom-0 md:bottom-5 left-1/2 z-[25] -translate-x-1/2 flex flex-col items-center pointer-events-none px-3 md:px-0 max-w-full"
       style={{
         paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))',
       }}
@@ -241,7 +239,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <div
           role="region"
           aria-label="Официальный плеер Spotify"
-          className="pointer-events-auto mb-2.5 rounded-2xl bg-[#16100d]/97 border border-[#5fd48c]/35 shadow-[0_20px_54px_rgba(4,2,1,0.78)] p-2"
+          className="hud-popover-enter pointer-events-auto mb-2.5 rounded-2xl bg-[#16100d]/97 border border-[#5fd48c]/35 shadow-[0_20px_54px_rgba(4,2,1,0.78)] p-2"
           style={{ width: 'min(372px, 92vw)' }}
         >
           <iframe
@@ -261,7 +259,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <div
           role="region"
           aria-label="Содержание книги"
-          className="pointer-events-auto mb-2.5 rounded-2xl bg-[#17110e]/97 border border-[#d8b878]/24 shadow-[0_22px_56px_rgba(5,2,1,0.8),inset_0_1px_0_rgba(245,228,196,0.08)] p-3.5"
+          className="hud-popover-enter pointer-events-auto mb-2.5 rounded-2xl bg-[#17110e]/97 border border-[#d8b878]/24 shadow-[0_22px_56px_rgba(5,2,1,0.8),inset_0_1px_0_rgba(245,228,196,0.08)] p-3.5"
           style={{ width: 'min(360px, 92vw)' }}
         >
           <div className="flex items-center justify-between pb-2.5 mb-2 border-b border-[#e7d6b8]/10">
@@ -334,7 +332,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <div
           role="region"
           aria-label="Выбор ракурса камеры"
-          className="pointer-events-auto mb-2.5 rounded-2xl bg-[#17110e]/97 border border-[#d8b878]/24 shadow-[0_22px_56px_rgba(5,2,1,0.8),inset_0_1px_0_rgba(245,228,196,0.08)] p-4 flex flex-col gap-3.5"
+          className="hud-popover-enter pointer-events-auto mb-2.5 rounded-2xl bg-[#17110e]/97 border border-[#d8b878]/24 shadow-[0_22px_56px_rgba(5,2,1,0.8),inset_0_1px_0_rgba(245,228,196,0.08)] p-4 flex flex-col gap-3.5"
           style={{ width: 'min(368px, 92vw)' }}
         >
           {/* Desktop Camera Grid */}
@@ -457,12 +455,12 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         </div>
       )}
 
-      {/* Popover 3: Atmosphere, Room & (on Mobile) Volume («Атмосфера и звук») */}
+      {/* Popover 3: Room Lighting, Curtains & (on Mobile) Volume («Освещение и комната») */}
       {!collapsed && activePopover === 'atmosphere' && (
         <div
           role="region"
-          aria-label="Настройки света, погоды и звука"
-          className="pointer-events-auto mb-2.5 rounded-2xl bg-[#17110e]/97 border border-[#d8b878]/24 shadow-[0_22px_56px_rgba(5,2,1,0.8),inset_0_1px_0_rgba(245,228,196,0.08)] p-4 flex flex-col gap-3.5"
+          aria-label="Настройки освещения, штор и звука"
+          className="hud-popover-enter pointer-events-auto mb-2.5 rounded-2xl bg-[#17110e]/97 border border-[#d8b878]/24 shadow-[0_22px_56px_rgba(5,2,1,0.8),inset_0_1px_0_rgba(245,228,196,0.08)] p-4 flex flex-col gap-3.5"
           style={{ width: 'min(368px, 92vw)' }}
         >
           {/* Lighting */}
@@ -488,39 +486,6 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       `w-3.5 h-3.5 ${active ? 'text-[#e3be72]' : 'text-[#9b8976]'}`,
                     )}
                     <span>{LIGHTING_LABELS[mood]}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Weather */}
-          <div>
-            <div className="text-[11px] font-medium text-[#a3927f] mb-2">Погода за окном</div>
-            <div role="group" aria-label="Погода" className="grid grid-cols-3 gap-1.5">
-              {WEATHER_ORDER.map((mode) => {
-                const active = weatherMode === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onWeatherMode(mode)}
-                    className={`inline-flex items-center justify-center gap-1.5 h-10 md:h-9 px-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#d6b062] ${
-                      active
-                        ? mode === 'none'
-                          ? 'bg-[#3a2a1e] text-[#fbf0db] border border-[#d6b062]/50'
-                          : 'bg-[#25364a] text-[#edf6ff] border border-[#8fbce8]/45'
-                        : 'bg-[#221914] text-[#cfc0ae] hover:bg-[#2c211a] hover:text-[#f7efe2] border border-transparent'
-                    }`}
-                  >
-                    {mode === 'snow' && (
-                      <Snowflake className="w-3.5 h-3.5 text-[#a9d0ff]" aria-hidden="true" />
-                    )}
-                    {mode === 'rain' && (
-                      <CloudRain className="w-3.5 h-3.5 text-[#9bc4f5]" aria-hidden="true" />
-                    )}
-                    <span>{WEATHER_LABELS[mode]}</span>
                   </button>
                 );
               })}
@@ -598,11 +563,12 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       {/* Collapsed Zen Handle (shown ONLY when panel is hidden) */}
       {collapsed ? (
         <button
+          key={`collapsed-${viewTransitionSeq}`}
           type="button"
           onClick={onToggleCollapsed}
           aria-expanded={false}
           aria-label="Показать панель управления"
-          className="pointer-events-auto inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#16100d]/94 border border-[#d8b878]/22 text-xs font-medium text-[#dfd2c0] hover:text-[#fbf3e6] hover:border-[#d6b062]/48 shadow-[0_12px_32px_rgba(4,2,1,0.65)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#d6b062]"
+          className="hud-dock-initial pointer-events-auto inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#16100d]/94 border border-[#d8b878]/22 text-xs font-medium text-[#dfd2c0] hover:text-[#fbf3e6] hover:border-[#d6b062]/48 shadow-[0_12px_32px_rgba(4,2,1,0.65)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#d6b062]"
         >
           <ChevronUp className="w-3.5 h-3.5 text-[#d6b062]" aria-hidden="true" />
           <span>Показать панель</span>
@@ -610,8 +576,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       ) : (
         /* Main Floating Editorial Walnut-and-Brass Dock */
         <nav
+          key={`dock-${viewTransitionSeq}`}
           aria-label="Управление 3D-книгой"
-          className="pointer-events-auto rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/22 shadow-[0_18px_48px_rgba(5,2,1,0.74),inset_0_1px_0_rgba(245,228,196,0.08)] p-1.5 md:px-2 md:py-1.5"
+          className={`${
+            viewTransitionSeq > 0 ? 'hud-dock-enter' : 'hud-dock-initial'
+          } pointer-events-auto rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/22 shadow-[0_18px_48px_rgba(5,2,1,0.74),inset_0_1px_0_rgba(245,228,196,0.08)] p-1.5 md:px-2 md:py-1.5`}
         >
           {/* Mobile Single-Row Compact Bar (< md, 54px total height — well under 15% cap) */}
           <div className="flex md:hidden items-center gap-1" style={{ width: 'min(374px, 94vw)' }}>
@@ -847,7 +816,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 }`}
               >
                 <Compass className="w-3.5 h-3.5 text-[#d6b062] shrink-0" aria-hidden="true" />
-                <span>{cameraLabel}</span>
+                <span key={cameraPreset} className="hud-label-swap">
+                  {cameraLabel}
+                </span>
                 <ChevronUp
                   className={`w-3.5 h-3.5 text-[#9f8e7b] transition-transform duration-150 ${
                     activePopover === 'camera' ? 'rotate-180 text-[#d6b062]' : ''

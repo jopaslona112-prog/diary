@@ -73,7 +73,7 @@ export function DeskGardenHud({
         <button
           type="button"
           onClick={onOpen}
-          className="pointer-events-auto h-11 md:h-9 px-4 rounded-xl bg-[#16100d]/95 border border-[#d8b878]/55 text-[#f7eedf] hover:bg-[#2a2018] active:bg-[#32251d] text-xs font-medium tracking-wide shadow-[0_10px_28px_rgba(6,4,3,0.68)] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#d6b062]"
+          className="hud-contextual-enter pointer-events-auto h-11 md:h-9 px-4 rounded-xl bg-[#16100d]/95 border border-[#d8b878]/55 text-[#f7eedf] hover:bg-[#2a2018] active:bg-[#32251d] text-xs font-medium tracking-wide shadow-[0_10px_28px_rgba(6,4,3,0.68)] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#d6b062]"
         >
           Посадить цветы и бонсай
         </button>
@@ -94,7 +94,7 @@ export function DeskGardenHud({
         {mobileSheetOpen && (
           <section
             aria-label={`Настройка: ${activeSlotConfig.shortLabel}`}
-            className="pointer-events-auto mb-2 rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/32 shadow-[0_20px_52px_rgba(4,2,1,0.84),inset_0_1px_0_rgba(245,228,196,0.08)] overflow-hidden text-[#f4ede2]"
+            className="hud-popover-enter pointer-events-auto mb-2 rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/32 shadow-[0_20px_52px_rgba(4,2,1,0.84),inset_0_1px_0_rgba(245,228,196,0.08)] overflow-hidden text-[#f4ede2]"
             style={{ width: 'min(374px, 94vw)' }}
           >
             {/* Compact 1-Row Sheet Header: Segmented Plant/Vessel Switch + Collapse (all >=44px touch targets) */}
@@ -277,7 +277,7 @@ export function DeskGardenHud({
         {/* Compact Single-Row Mobile Pot Anchor Bar (leaves >78% viewport open when sheet is closed) */}
         <nav
           aria-label="Уголок растений на столе"
-          className="pointer-events-auto rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/30 shadow-[0_14px_38px_rgba(5,3,2,0.78),inset_0_1px_0_rgba(245,228,196,0.08)] p-1.5 text-[#f4ede2]"
+          className="hud-contextual-enter pointer-events-auto rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/30 shadow-[0_14px_38px_rgba(5,3,2,0.78),inset_0_1px_0_rgba(245,228,196,0.08)] p-1.5 text-[#f4ede2]"
           style={{ width: 'min(374px, 94vw)' }}
         >
           <div className="flex items-center gap-1.5">
@@ -352,7 +352,7 @@ export function DeskGardenHud({
         aria-label="Уголок растений на столе"
         className="hidden md:flex fixed inset-x-0 bottom-[4.95rem] z-20 pointer-events-none justify-center px-3"
       >
-        <div className="pointer-events-auto w-full max-w-[568px] rounded-2xl bg-[#16100d]/95 border border-[#d8b878]/35 shadow-[0_14px_38px_rgba(5,3,2,0.78)] p-3 text-[#f4ede2]">
+        <div className="hud-contextual-enter pointer-events-auto w-full max-w-[568px] rounded-2xl bg-[#16100d]/95 border border-[#d8b878]/35 shadow-[0_14px_38px_rgba(5,3,2,0.78)] p-3 text-[#f4ede2]">
           {/* Header row: 3 Pot Selector Tabs ordered strictly left-to-right + Close Button */}
           <div className="flex items-center gap-1.5">
             <div

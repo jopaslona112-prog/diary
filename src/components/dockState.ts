@@ -62,20 +62,110 @@ export function toggleDockPopover(
  * Resolves a short human-readable Russian label for any camera preset.
  */
 export function getCameraPresetLabel(preset: CameraPresetId): string {
+  if (preset === 'bird') return 'Птица';
   const fromDesktop = DESKTOP_CAMERA_PRESETS.find((opt) => opt.id === preset);
   if (fromDesktop) return fromDesktop.label;
   const fromMobile = MOBILE_CAMERA_PRESETS.find((opt) => opt.id === preset);
   return fromMobile?.label ?? 'Обзор';
 }
 
+export interface CameraViewHeading {
+  title: string;
+  subtitle: string;
+  detail?: string;
+  isBookView: boolean;
+  transitionKey: string;
+}
+
+const BOOK_VIEW_PRESETS: ReadonlySet<CameraPresetId> = new Set([
+  'studio',
+  'reading',
+  'reading-left',
+  'reading-right',
+  'binding',
+]);
+
+const ROOM_VIEW_HEADINGS: Record<
+  Exclude<CameraPresetId, 'studio' | 'reading' | 'reading-left' | 'reading-right' | 'binding'>,
+  { title: string; subtitle: string }
+> = {
+  'window-right': {
+    title: 'Зимнее окно',
+    subtitle: 'Вечерний двор и дорога за стеклом',
+  },
+  owl: {
+    title: 'Ночная сова',
+    subtitle: 'Фонарь во дворе за окном',
+  },
+  moon: {
+    title: 'Полная луна',
+    subtitle: 'Зимнее небо над двором',
+  },
+  troy: {
+    title: 'Диорама Трои',
+    subtitle: 'Миниатюра на письменном столе',
+  },
+  garden: {
+    title: 'Уголок растений',
+    subtitle: 'Бонсай и цветы на столе',
+  },
+  plush: {
+    title: 'Плюшевая фигурка',
+    subtitle: 'На краю письменного стола',
+  },
+  snowglobe: {
+    title: 'Снежный шар',
+    subtitle: 'Зимняя миниатюра под стеклом',
+  },
+  frame: {
+    title: 'Фоторамка',
+    subtitle: 'Портрет у письменного стола',
+  },
+  bird: {
+    title: 'Птица у окна',
+    subtitle: 'Клетка на подоконнике',
+  },
+};
+
 /**
- * Builds a concise status label for the Atmosphere trigger button.
+ * Resolves the editorial header title and subtitle for the active camera angle.
+ * Book viewpoints display the diary title and active spread metadata; room viewpoints
+ * display a dedicated poetic title for the inspected scene detail.
  */
-export function getAtmosphereSummaryLabel(
-  lighting: LightingMoodId,
-  weather: WeatherOverlayMode,
-): string {
-  const moodLabel = LIGHTING_LABELS[lighting] ?? 'Лампа';
-  if (weather === 'none') return moodLabel;
-  return `${moodLabel} · ${WEATHER_LABELS[weather]}`;
+export function getCameraViewHeading(
+  preset: CameraPresetId,
+  activeSpreadMeta?: { title?: string; subtitle?: string } | null,
+): CameraViewHeading {
+  if (BOOK_VIEW_PRESETS.has(preset)) {
+    return {
+      title: 'Дневник впечатлений',
+      subtitle: activeSpreadMeta?.title ?? '',
+      detail: activeSpreadMeta?.subtitle ?? '',
+      isBookView: true,
+      transitionKey: `book:${preset}`,
+    };
+  }
+
+  const roomMeta =
+    ROOM_VIEW_HEADINGS[
+      preset as keyof typeof ROOM_VIEW_HEADINGS
+    ] ?? {
+      title: 'Дневник впечатлений',
+      subtitle: activeSpreadMeta?.title ?? '',
+    };
+
+  return {
+    title: roomMeta.title,
+    subtitle: roomMeta.subtitle,
+    isBookView: false,
+    transitionKey: `view:${preset}`,
+  };
+}
+
+/**
+ * Builds a concise status label for the Room Lighting & Atmosphere trigger button.
+ * (Troy diorama weather lives exclusively in the contextual Troy HUD, not room atmosphere.)
+ */
+export function getAtmosphereSummaryLabel(lighting: LightingMoodId): string {
+  return LIGHTING_LABELS[lighting] ?? 'Лампа';
 }

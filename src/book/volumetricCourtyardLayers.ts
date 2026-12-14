@@ -57,11 +57,10 @@ function createSnowTreeShadowTexture(): THREE.CanvasTexture {
 function createChromaKeyCutoutTexture(
   url: string,
   anisotropy: number,
-  isSoftwareGl: boolean,
+  maxDim: number,
   cropTopFrac: number = 0,
   onReady?: () => void,
 ): THREE.CanvasTexture {
-  const maxDim = isSoftwareGl ? 512 : 1024;
   const canvas = document.createElement('canvas');
   canvas.width = 16;
   canvas.height = 16;
@@ -115,6 +114,9 @@ function createChromaKeyCutoutTexture(
     }
 
     ctx.putImageData(imgData, 0, 0);
+    // WebGL2 allocates immutable texStorage2D for the initial 16x16 placeholder;
+    // dispose releases that storage so Three.js cleanly allocates the resized (dstW x dstH) texture.
+    texture.dispose();
     texture.needsUpdate = true;
     onReady?.();
   };
@@ -174,7 +176,9 @@ export function createVolumetricCourtyardLayers(
   anisotropy: number,
   onReady?: () => void,
   isSoftwareGl: boolean = false,
+  maxCutoutDim?: number,
 ): VolumetricCourtyardLayersRig {
+  const effectiveMaxDim = maxCutoutDim ?? (isSoftwareGl ? 512 : 1024);
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
@@ -193,13 +197,13 @@ export function createVolumetricCourtyardLayers(
 
   // Extract & cache each Nano Banana 3 chroma-keyed texture ONCE
   const spruceTex = trackTex(
-    createChromaKeyCutoutTexture(NANO_SPRUCE_URL, anisotropy, isSoftwareGl, 0, onReady),
+    createChromaKeyCutoutTexture(NANO_SPRUCE_URL, anisotropy, effectiveMaxDim, 0, onReady),
   );
   const treesBushesTex = trackTex(
-    createChromaKeyCutoutTexture(NANO_TREES_BUSHES_URL, anisotropy, isSoftwareGl, 0, onReady),
+    createChromaKeyCutoutTexture(NANO_TREES_BUSHES_URL, anisotropy, effectiveMaxDim, 0, onReady),
   );
   const lowShrubTex = trackTex(
-    createChromaKeyCutoutTexture(NANO_TREES_BUSHES_URL, anisotropy, isSoftwareGl, 0.35, onReady),
+    createChromaKeyCutoutTexture(NANO_TREES_BUSHES_URL, anisotropy, effectiveMaxDim, 0.35, onReady),
   );
   const shadowTex = trackTex(createSnowTreeShadowTexture());
 

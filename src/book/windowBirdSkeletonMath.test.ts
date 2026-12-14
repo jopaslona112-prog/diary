@@ -11,6 +11,7 @@ import {
   evaluateAvianVocalMimicry,
   evaluateBilateralFootClearance,
   evaluateToeContactKinematics,
+  evaluateWingFlankClearance,
   getArticulatedToeSpecs,
   setAvianCursorLookTarget,
   solveArticulatedToePose,
@@ -432,6 +433,93 @@ test('wing feather layer layout strictly stratifies alula, coverts, secondaries,
     );
   }
 });
+
+test('folded volumetric wings maintain positive flank clearance without torso clipping across all species and fluff states', () => {
+  // Matches sculpted torso flank-pocket widths & calibrated shoulder mounts in windowBirdPlumage.ts
+  const speciesProfiles = [
+    {
+      name: 'robin',
+      shoulderX: 0.0532,
+      torsoMidFlankX: 0.0518,
+      torsoLowerFlankX: 0.0472,
+      torsoRumpFlankX: 0.0365,
+      furLength: 0.0032,
+    },
+    {
+      name: 'budgie',
+      shoulderX: 0.0468,
+      torsoMidFlankX: 0.0452,
+      torsoLowerFlankX: 0.0412,
+      torsoRumpFlankX: 0.0315,
+      furLength: 0.0028,
+    },
+    {
+      name: 'cockatiel',
+      shoulderX: 0.0502,
+      torsoMidFlankX: 0.0484,
+      torsoLowerFlankX: 0.0442,
+      torsoRumpFlankX: 0.0342,
+      furLength: 0.003,
+    },
+  ];
+
+  for (const sp of speciesProfiles) {
+    for (const fluffAmount of [0, 0.5, 1]) {
+      const report = evaluateWingFlankClearance({
+        shoulderX: sp.shoulderX,
+        torsoMidFlankX: sp.torsoMidFlankX,
+        torsoLowerFlankX: sp.torsoLowerFlankX,
+        torsoRumpFlankX: sp.torsoRumpFlankX,
+        furLength: sp.furLength,
+        fluffAmount,
+      });
+      assert.equal(
+        report.hasTorsoClipping,
+        false,
+        `${sp.name} (fluff=${fluffAmount}) clipped torso flank: covert=${report.covertFlankClearance.toFixed(5)}, sec=${report.secondaryFlankClearance.toFixed(5)}, pri=${report.primaryFlankClearance.toFixed(5)}`,
+      );
+      assert.ok(report.covertFlankClearance > 0.001, `${sp.name} covert flank clearance too small`);
+      assert.ok(report.secondaryFlankClearance > 0.0005, `${sp.name} secondary flank clearance too small`);
+      assert.ok(report.primaryFlankClearance > 0.004, `${sp.name} primary flank clearance too small`);
+    }
+  }
+});
+
+test('expanded lifelike gestures drive wing shrug lift, feather ripple cascade, dynamic tail spread, and honor reducedMotion', () => {
+  const anim = createAvianSkeletonAnimState(20261212);
+  const pet = createDirectPettingState();
+  const seen = new Set<string>();
+  let maxWingShrug = 0;
+  let maxWingRipple = 0;
+  let maxTailSpread = 0;
+
+  for (let i = 0; i < 1200; i++) {
+    stepAvianSkeletonAnim(anim, 0.1, false, false, false);
+    seen.add(anim.gesture);
+    const pose = evaluateAvianSkeletalPose(anim, pet, 0, 0, false, false, 'robin');
+    assert.ok(Number.isFinite(pose.wingShrugY) && Number.isFinite(pose.wingRipple) && Number.isFinite(pose.tailSpreadExtra));
+    maxWingShrug = Math.max(maxWingShrug, Math.abs(pose.wingShrugY));
+    maxWingRipple = Math.max(maxWingRipple, Math.abs(pose.wingRipple));
+    maxTailSpread = Math.max(maxTailSpread, Math.abs(pose.tailSpreadExtra));
+  }
+
+  const newGestures = ['wing-shrug-settle', 'beak-wipe', 'double-take-listen', 'sing-trill-idle'];
+  const matchedNew = newGestures.filter((g) => seen.has(g));
+  assert.ok(
+    matchedNew.length >= 3,
+    `expected at least 3 of the new lively gestures over 120s, saw ${matchedNew.join(', ')} (all: ${[...seen].join(', ')})`,
+  );
+  assert.ok(maxWingShrug > 0.0025, `expected visible wingShrugY lift, got ${maxWingShrug}`);
+  assert.ok(maxWingRipple > 0.08, `expected visible wingRipple cascade, got ${maxWingRipple}`);
+  assert.ok(maxTailSpread > 0.12, `expected visible tailSpreadExtra fan, got ${maxTailSpread}`);
+
+  // Reduced motion cleanly freezes extra wing/tail dynamics to zero
+  const reducedPose = evaluateAvianSkeletalPose(anim, pet, 0, 0, true, false, 'robin');
+  assert.equal(reducedPose.wingShrugY, 0);
+  assert.equal(reducedPose.wingRipple, 0);
+  assert.equal(reducedPose.tailSpreadExtra, 0);
+});
+
 
 
 

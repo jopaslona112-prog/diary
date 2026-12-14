@@ -758,89 +758,98 @@ export function createExteriorCourtyardDiorama(
   );
   group.add(outerLowerWall);
 
-  // 3. Feathered & 3D-Relief Curved Russian Apartment Building Vista with GPU Depth-Map POM Shader
-  const vistaProcessor = createFeatheredVistaTexture(anisotropy, onReady, isSoftwareGl);
-  const vistaTex = trackTex(vistaProcessor.texture);
-  const vistaParallax = createWindowParallaxMaterial({
-    kind: 'back-courtyard',
-    colorMap: vistaTex,
-    textureWidth: isSoftwareGl ? 1280 : 1920,
-    textureHeight: isSoftwareGl ? 720 : 1080,
-    parallaxScale: 0.005,
-    sharpenStrength: 0.34,
-    clarityBoost: 0.18,
-    depthHazeColor: SHARED_EXTERIOR_PALETTE.lamp.mistHex,
-    depthHazeStrength: 0.12,
-    tintColor: 0xf8faff,
-    isSoftwareGl,
-  });
-  trackTex(vistaParallax.depthTexture);
-  const vistaMat = trackMat(vistaParallax.material);
-  const backVistaW = SHARED_EXTERIOR_ALIGNMENT.backVistaWidth;
-  const backVistaH = SHARED_EXTERIOR_ALIGNMENT.backVistaHeight;
-  const backVistaCenterY = SHARED_EXTERIOR_ALIGNMENT.backVistaCenterY;
+  // 3. Feathered & 3D-Relief Curved Russian Apartment Building Vista (skipped completely when unified panorama is active!)
   const farVistaGroup = new THREE.Group();
   farVistaGroup.visible = !omitLegacyVista;
   group.add(farVistaGroup);
 
-  const vistaPlane = new THREE.Mesh(
-    trackGeo(createReliefCourtyardGeometry(backVistaW, backVistaH, 0.98)),
-    vistaMat,
-  );
-  vistaPlane.position.set(windowCenterX + 0.55, backVistaCenterY, exteriorDiorama.buildingZ);
-  vistaPlane.renderOrder = 0;
-  farVistaGroup.add(vistaPlane);
+  let vistaProcessor: ReturnType<typeof createFeatheredVistaTexture> | null = null;
+  let vistaParallax: ReturnType<typeof createWindowParallaxMaterial> | null = null;
+  let warmWindowHaloMat: THREE.SpriteMaterial | null = null;
+  let magentaHaloMat: THREE.SpriteMaterial | null = null;
+  const windowBlooms: THREE.Sprite[] = [];
 
-  // 3b. Volumetric additive twilight glow halos locked 1:1 to the rigid apartment vista group
+  // Soft warm radial bloom texture shared by the 3D courtyard streetlamp halo (and legacy windows if enabled)
   const warmBloomTex = trackTex(
     createSoftBloomTexture('rgba(255, 226, 155, 0.92)', 'rgba(255, 178, 78, 0.34)'),
   );
-  const magentaBloomTex = trackTex(
-    createSoftBloomTexture('rgba(255, 118, 240, 0.92)', 'rgba(224, 52, 212, 0.36)'),
-  );
 
-  const warmWindowHaloMat = trackMat(
-    new THREE.SpriteMaterial({
-      map: warmBloomTex,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      fog: false,
-    }),
-  );
-  const magentaHaloMat = trackMat(
-    new THREE.SpriteMaterial({
-      map: magentaBloomTex,
-      transparent: true,
-      opacity: 0.58,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      fog: false,
-    }),
-  );
+  if (!omitLegacyVista) {
+    vistaProcessor = createFeatheredVistaTexture(anisotropy, onReady, isSoftwareGl);
+    const vistaTex = trackTex(vistaProcessor.texture);
+    vistaParallax = createWindowParallaxMaterial({
+      kind: 'back-courtyard',
+      colorMap: vistaTex,
+      textureWidth: isSoftwareGl ? 1280 : 1920,
+      textureHeight: isSoftwareGl ? 720 : 1080,
+      parallaxScale: 0.005,
+      sharpenStrength: 0.34,
+      clarityBoost: 0.18,
+      depthHazeColor: SHARED_EXTERIOR_PALETTE.lamp.mistHex,
+      depthHazeStrength: 0.12,
+      tintColor: 0xf8faff,
+      isSoftwareGl,
+    });
+    trackTex(vistaParallax.depthTexture);
+    const vistaMat = trackMat(vistaParallax.material);
+    const backVistaW = SHARED_EXTERIOR_ALIGNMENT.backVistaWidth;
+    const backVistaH = SHARED_EXTERIOR_ALIGNMENT.backVistaHeight;
+    const backVistaCenterY = SHARED_EXTERIOR_ALIGNMENT.backVistaCenterY;
 
-  const windowBlooms: THREE.Sprite[] = [];
-  const addWindowBloom = (
-    u: number,
-    vTop: number,
-    scale: number,
-    mat: THREE.SpriteMaterial,
-  ) => {
-    const bx = windowCenterX + 0.55 + (u - 0.5) * backVistaW;
-    const by = backVistaCenterY + (0.5 - vTop) * backVistaH;
-    const sprite = new THREE.Sprite(mat);
-    sprite.position.set(bx, by, exteriorDiorama.buildingZ + 0.35);
-    sprite.scale.set(scale, scale, 1);
-    sprite.renderOrder = 1;
-    farVistaGroup.add(sprite);
-    windowBlooms.push(sprite);
-  };
-  // Aligned with the glowing amber balconies, iconic magenta phytolamp window, and warm right windows
-  addWindowBloom(0.48, 0.44, 1.35, warmWindowHaloMat);
-  addWindowBloom(0.48, 0.54, 1.15, warmWindowHaloMat);
-  addWindowBloom(0.715, 0.45, 1.25, magentaHaloMat);
-  addWindowBloom(0.81, 0.45, 1.25, warmWindowHaloMat);
+    const vistaPlane = new THREE.Mesh(
+      trackGeo(createReliefCourtyardGeometry(backVistaW, backVistaH, 0.98)),
+      vistaMat,
+    );
+    vistaPlane.position.set(windowCenterX + 0.55, backVistaCenterY, exteriorDiorama.buildingZ);
+    vistaPlane.renderOrder = 0;
+    farVistaGroup.add(vistaPlane);
+
+    // 3b. Volumetric additive twilight glow halos locked 1:1 to the rigid apartment vista group
+    const magentaBloomTex = trackTex(
+      createSoftBloomTexture('rgba(255, 118, 240, 0.92)', 'rgba(224, 52, 212, 0.36)'),
+    );
+
+    warmWindowHaloMat = trackMat(
+      new THREE.SpriteMaterial({
+        map: warmBloomTex,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+      }),
+    );
+    magentaHaloMat = trackMat(
+      new THREE.SpriteMaterial({
+        map: magentaBloomTex,
+        transparent: true,
+        opacity: 0.58,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+      }),
+    );
+
+    const addWindowBloom = (
+      u: number,
+      vTop: number,
+      scale: number,
+      mat: THREE.SpriteMaterial,
+    ) => {
+      const bx = windowCenterX + 0.55 + (u - 0.5) * backVistaW;
+      const by = backVistaCenterY + (0.5 - vTop) * backVistaH;
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(bx, by, exteriorDiorama.buildingZ + 0.35);
+      sprite.scale.set(scale, scale, 1);
+      sprite.renderOrder = 1;
+      farVistaGroup.add(sprite);
+      windowBlooms.push(sprite);
+    };
+    addWindowBloom(0.48, 0.44, 1.35, warmWindowHaloMat);
+    addWindowBloom(0.48, 0.54, 1.15, warmWindowHaloMat);
+    addWindowBloom(0.715, 0.45, 1.25, magentaHaloMat);
+    addWindowBloom(0.81, 0.45, 1.25, warmWindowHaloMat);
+  }
 
   // 4. Real 3D Midground Courtyard Architecture & Soft Painterly 3D Spruce Trees on the 3D Snow Floor
   const spruceTex = trackTex(createOrganicSpruceTexture());
@@ -1021,8 +1030,8 @@ export function createExteriorCourtyardDiorama(
     }
 
     if (isBlood) {
-      vistaParallax.setTintHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
-      vistaParallax.setDepthHaze(BLOOD_MOON_SCENE_PALETTE.mistTint, 0.18);
+      vistaParallax?.setTintHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
+      vistaParallax?.setDepthHaze(BLOOD_MOON_SCENE_PALETTE.mistTint, 0.18);
       groundMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.groundTint);
       spruceMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.spruceTint);
       spruceSnowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.spruceSnowTint);
@@ -1030,17 +1039,21 @@ export function createExteriorCourtyardDiorama(
       outerLowerMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.outerLowerTint);
       depthMistMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.mistTint);
       depthMistMat.opacity = BLOOD_MOON_SCENE_PALETTE.mistOpacity;
-      warmWindowHaloMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowBloomTint);
-      warmWindowHaloMat.opacity = 0.56;
-      magentaHaloMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowBloomTint);
-      magentaHaloMat.opacity = 0.68;
+      if (warmWindowHaloMat) {
+        warmWindowHaloMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowBloomTint);
+        warmWindowHaloMat.opacity = 0.56;
+      }
+      if (magentaHaloMat) {
+        magentaHaloMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowBloomTint);
+        magentaHaloMat.opacity = 0.68;
+      }
       streetlamp.halo.material.color.setHex(BLOOD_MOON_SCENE_PALETTE.streetlampHaloTint);
       streetlamp.bulbMat.color.setHex(0xff5246);
       icicleMat.color.setHex(0xffb0b2);
       baseHaloOpacity = 0.90;
     } else if (mood === 'daylight') {
-      vistaParallax.setTintHex(0xffffff);
-      vistaParallax.setDepthHaze(pal.mistHex, 0.12);
+      vistaParallax?.setTintHex(0xffffff);
+      vistaParallax?.setDepthHaze(pal.mistHex, 0.12);
       groundMat.color.setHex(0xf6f9fe);
       spruceMat.color.setHex(0xffffff);
       spruceSnowMat.color.setHex(0xeaf0f7);
@@ -1048,17 +1061,21 @@ export function createExteriorCourtyardDiorama(
       outerLowerMat.color.setHex(0xb8c8da);
       depthMistMat.color.setHex(pal.mistHex);
       depthMistMat.opacity = 0.28;
-      warmWindowHaloMat.color.setHex(0xffffff);
-      warmWindowHaloMat.opacity = 0.04;
-      magentaHaloMat.color.setHex(0xffffff);
-      magentaHaloMat.opacity = 0.08;
+      if (warmWindowHaloMat) {
+        warmWindowHaloMat.color.setHex(0xffffff);
+        warmWindowHaloMat.opacity = 0.04;
+      }
+      if (magentaHaloMat) {
+        magentaHaloMat.color.setHex(0xffffff);
+        magentaHaloMat.opacity = 0.08;
+      }
       streetlamp.halo.material.color.setHex(0xffba5c);
       streetlamp.bulbMat.color.setHex(0xffd588);
       icicleMat.color.setHex(0xdbe9fb);
       baseHaloOpacity = 0.14;
     } else if (mood === 'twilight') {
-      vistaParallax.setTintHex(0xffffff);
-      vistaParallax.setDepthHaze(pal.mistHex, 0.16);
+      vistaParallax?.setTintHex(0xffffff);
+      vistaParallax?.setDepthHaze(pal.mistHex, 0.16);
       groundMat.color.setHex(0xc2c6eb);
       spruceMat.color.setHex(0xc4bee8);
       spruceSnowMat.color.setHex(0xaeb4df);
@@ -1066,17 +1083,21 @@ export function createExteriorCourtyardDiorama(
       outerLowerMat.color.setHex(0x5d6496);
       depthMistMat.color.setHex(pal.mistHex);
       depthMistMat.opacity = 0.36;
-      warmWindowHaloMat.color.setHex(0xffffff);
-      warmWindowHaloMat.opacity = 0.48;
-      magentaHaloMat.color.setHex(0xffffff);
-      magentaHaloMat.opacity = 0.64;
+      if (warmWindowHaloMat) {
+        warmWindowHaloMat.color.setHex(0xffffff);
+        warmWindowHaloMat.opacity = 0.48;
+      }
+      if (magentaHaloMat) {
+        magentaHaloMat.color.setHex(0xffffff);
+        magentaHaloMat.opacity = 0.64;
+      }
       streetlamp.halo.material.color.setHex(0xffba5c);
       streetlamp.bulbMat.color.setHex(0xffd588);
       icicleMat.color.setHex(0xdbe9fb);
       baseHaloOpacity = 0.80;
     } else {
-      vistaParallax.setTintHex(0xf8faff);
-      vistaParallax.setDepthHaze(pal.mistHex, 0.13);
+      vistaParallax?.setTintHex(0xf8faff);
+      vistaParallax?.setDepthHaze(pal.mistHex, 0.13);
       groundMat.color.setHex(0xe4effc);
       spruceMat.color.setHex(0xe4eefb);
       spruceSnowMat.color.setHex(0xb7cde8);
@@ -1084,10 +1105,14 @@ export function createExteriorCourtyardDiorama(
       outerLowerMat.color.setHex(0x6f8bb2);
       depthMistMat.color.setHex(pal.mistHex);
       depthMistMat.opacity = 0.30;
-      warmWindowHaloMat.color.setHex(0xffffff);
-      warmWindowHaloMat.opacity = 0.42;
-      magentaHaloMat.color.setHex(0xffffff);
-      magentaHaloMat.opacity = 0.58;
+      if (warmWindowHaloMat) {
+        warmWindowHaloMat.color.setHex(0xffffff);
+        warmWindowHaloMat.opacity = 0.42;
+      }
+      if (magentaHaloMat) {
+        magentaHaloMat.color.setHex(0xffffff);
+        magentaHaloMat.opacity = 0.58;
+      }
       streetlamp.halo.material.color.setHex(0xffba5c);
       streetlamp.bulbMat.color.setHex(0xffd588);
       icicleMat.color.setHex(0xdbe9fb);
@@ -1106,7 +1131,7 @@ export function createExteriorCourtyardDiorama(
     if (mood !== 'twilight') {
       bloodMoonActive = false;
     }
-    vistaProcessor.applyMood(mood);
+    vistaProcessor?.applyMood(mood);
     applyExteriorAppearance();
   };
 
@@ -1116,7 +1141,7 @@ export function createExteriorCourtyardDiorama(
   };
 
   const update = (elapsedSec: number, dt: number = 0.016, idleDt?: number) => {
-    vistaParallax.setTime(elapsedSec);
+    vistaParallax?.setTime(elapsedSec);
     // Subtle winter breeze sway on the 3D midground spruce trees
     leftSpruce.rotation.z = Math.sin(elapsedSec * 0.65) * 0.011;
     rightSpruce.rotation.z = Math.cos(elapsedSec * 0.58 + 1.1) * 0.01;
@@ -1128,7 +1153,7 @@ export function createExteriorCourtyardDiorama(
     const hs = 1.05 * (1 + Math.sin(elapsedSec * 2.4) * 0.03);
     streetlamp.halo.scale.set(hs, hs, 1);
 
-    if (windowBlooms.length > 0) {
+    if (windowBlooms.length > 2) {
       const shimmer = 1 + Math.sin(elapsedSec * 1.9) * 0.04;
       windowBlooms[2].scale.set(1.25 * shimmer, 1.25 * shimmer, 1);
     }
@@ -1151,7 +1176,7 @@ export function createExteriorCourtyardDiorama(
     farVistaGroup.position.set(-cx * 0.22, -cy * 0.055, 0);
     leftSpruce.position.x = leftSpruceBaseX - cx * 0.085;
     rightSpruce.position.x = rightSpruceBaseX - cx * 0.085;
-    vistaParallax.setParallaxShift(cx, cy);
+    vistaParallax?.setParallaxShift(cx, cy);
   };
 
   return {

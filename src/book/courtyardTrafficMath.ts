@@ -139,11 +139,11 @@ export const COURTYARD_ROAD_CONFIG = {
   bermHalfWidth: 1.48,
   /** Lateral centerline offset for gentle two-way courtyard lanes */
   laneOffsetMagnitude: 0.33,
-  /** Maximum concurrent cars active on the exterior road */
-  maxActiveCars: 3,
-  /** Periodic spawn interval bounds (seconds) */
-  minSpawnIntervalSec: 6.2,
-  maxSpawnIntervalSec: 10.8,
+  /** Maximum concurrent cars active on the exterior road (rare, calm winter courtyard traffic) */
+  maxActiveCars: 2,
+  /** Long peaceful spawn interval bounds (seconds) so cars appear only occasionally */
+  minSpawnIntervalSec: 26.0,
+  maxSpawnIntervalSec: 46.0,
   /** Calm authentic winter courtyard cruising speed (world units / sec at scale = 1.0) */
   minSpeedWorld: 1.88,
   maxSpeedWorld: 2.38,
@@ -724,27 +724,22 @@ function createSpawnedCar(
 }
 
 /**
- * Creates the initial traffic scheduler with a lead car already visibly cruising through the back
- * window courtyard (which drives all the way around the corner to the occluded far horizon) plus
- * a second car curving into Window 2 that executes a realistic snowy courtyard U-turn and returns.
+ * Creates the initial traffic scheduler with a single calm lead car cruising through the back
+ * courtyard window, followed by long peaceful snow-only pauses before the next rare car arrives.
  */
 export function createCourtyardTrafficState(seed: number = 20261209): CourtyardTrafficSchedulerState {
   const state: CourtyardTrafficSchedulerState = {
     cars: [],
     nextCarId: 1,
-    timeUntilNextSpawnSec: 6.4,
+    timeUntilNextSpawnSec: 34.0,
     prngState: seed >>> 0,
     totalSpawned: 0,
     totalCrossWindowCompletions: 0,
   };
 
-  // Lead car starts inside the back courtyard window and drives smoothly through all zones to the occluded horizon
+  // Start with just one calm vehicle so the winter courtyard feels quiet and atmospheric
   const backWindowCar = createSpawnedCar(state, 1, 0.30, false);
   state.cars.push(backWindowCar);
-
-  // Second car curves into Window 2 and performs a realistic dead-end courtyard U-turn near the far lamps
-  const rightWindowCar = createSpawnedCar(state, 1, 0.72, true);
-  state.cars.push(rightWindowCar);
   return state;
 }
 

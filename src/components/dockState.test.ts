@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   DESKTOP_CAMERA_PRESETS,
   MOBILE_CAMERA_PRESETS,
+  WEATHER_LABELS,
   getAtmosphereSummaryLabel,
   getCameraPresetLabel,
+  getCameraViewHeading,
   toggleDockPopover,
 } from './dockState';
 
@@ -27,14 +29,48 @@ test('camera preset groups contain all 11 unique presets cleanly split into book
   }
 });
 
-test('camera and atmosphere summary labels resolve concisely in Russian', () => {
+test('camera, room lighting, and Troy weather labels resolve concisely in Russian', () => {
   assert.equal(getCameraPresetLabel('reading'), 'Чтение');
   assert.equal(getCameraPresetLabel('reading-left'), 'Левая');
   assert.equal(getCameraPresetLabel('window-right'), 'Окно');
   assert.equal(getCameraPresetLabel('snowglobe'), 'Шар');
   assert.equal(getCameraPresetLabel('garden'), 'Цветы');
+  assert.equal(getCameraPresetLabel('bird'), 'Птица');
 
-  assert.equal(getAtmosphereSummaryLabel('lamp', 'none'), 'Лампа');
-  assert.equal(getAtmosphereSummaryLabel('twilight', 'snow'), 'Сумерки · Снег');
-  assert.equal(getAtmosphereSummaryLabel('daylight', 'rain'), 'День · Дождь');
+  assert.equal(getAtmosphereSummaryLabel('lamp'), 'Лампа');
+  assert.equal(getAtmosphereSummaryLabel('twilight'), 'Сумерки');
+  assert.equal(getAtmosphereSummaryLabel('daylight'), 'День');
+
+  assert.equal(WEATHER_LABELS.none, 'Ясно');
+  assert.equal(WEATHER_LABELS.snow, 'Снег');
+  assert.equal(WEATHER_LABELS.rain, 'Дождь');
+});
+
+test('getCameraViewHeading switches smoothly between diary metadata on book views and focal headings on room views', () => {
+  const spread = { title: '«Мне не больно»', subtitle: 'Рукописные развороты о кино' };
+
+  const studio = getCameraViewHeading('studio', spread);
+  assert.equal(studio.title, 'Дневник впечатлений');
+  assert.equal(studio.subtitle, spread.title);
+  assert.equal(studio.detail, spread.subtitle);
+  assert.equal(studio.isBookView, true);
+
+  const readingLeft = getCameraViewHeading('reading-left', spread);
+  assert.equal(readingLeft.isBookView, true);
+  assert.notEqual(readingLeft.transitionKey, studio.transitionKey);
+
+  const win = getCameraViewHeading('window-right', spread);
+  assert.equal(win.title, 'Зимнее окно');
+  assert.equal(win.isBookView, false);
+  assert.ok(win.subtitle.length > 0);
+
+  const troy = getCameraViewHeading('troy', spread);
+  assert.equal(troy.title, 'Диорама Трои');
+  assert.equal(troy.isBookView, false);
+
+  const bird = getCameraViewHeading('bird', spread);
+  assert.equal(bird.title, 'Птица у окна');
+  assert.equal(bird.isBookView, false);
+
+  assert.notEqual(win.transitionKey, troy.transitionKey);
 });

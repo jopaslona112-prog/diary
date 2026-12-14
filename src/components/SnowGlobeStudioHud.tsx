@@ -231,15 +231,15 @@ export function SnowGlobeStudioHud({
         style={{ paddingTop: 'max(0.6rem, env(safe-area-inset-top))' }}
       >
         <div className="min-w-0">
-          <h1 className="font-editorial text-lg md:text-2xl font-semibold tracking-tight text-[#f7eedf] leading-tight drop-shadow-[0_2px_10px_rgba(4,7,14,0.95)] truncate">
+          <h1 className="hud-heading-enter font-editorial text-lg md:text-2xl font-semibold tracking-tight text-[#f7eedf] leading-tight drop-shadow-[0_2px_10px_rgba(4,7,14,0.95)] truncate">
             Снежный шар
           </h1>
           {/* Concise unboxed metadata on mobile */}
-          <p className="md:hidden mt-0.5 text-[11px] text-[#d9c9b4] tabular-nums tracking-wide drop-shadow-[0_1px_8px_rgba(4,7,14,0.95)] truncate">
+          <p className="hud-subtitle-enter md:hidden mt-0.5 text-[11px] text-[#d9c9b4] tabular-nums tracking-wide drop-shadow-[0_1px_8px_rgba(4,7,14,0.95)] truncate">
             {mobileSummary}
           </p>
           {/* Helpful hint on wide screens */}
-          <p className="hidden md:block mt-0.5 text-xs text-[#e3d2bc] tracking-wide drop-shadow-[0_1px_8px_rgba(4,7,14,0.95)]">
+          <p className="hud-subtitle-enter hidden md:block mt-0.5 text-xs text-[#e3d2bc] tracking-wide drop-shadow-[0_1px_8px_rgba(4,7,14,0.95)]">
             {ornamentToolMode === 'remove'
               ? 'Режим снятия: нажмите на любую игрушку на ёлке, чтобы убрать её'
               : 'Нажмите на сугроб — слепить снеговика, или на ветви ёлки — повесить игрушку'}
@@ -250,7 +250,7 @@ export function SnowGlobeStudioHud({
           type="button"
           onClick={onExit}
           aria-label="Вернуться к столу"
-          className="pointer-events-auto shrink-0 h-10 md:h-9 px-3.5 rounded-xl bg-[#16100d]/95 border border-[#d8b878]/40 text-[#f5ede0] hover:bg-[#271e19] active:bg-[#2e231c] text-xs font-medium tracking-wide transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-[0_8px_24px_rgba(4,6,12,0.55)] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#d6b062]"
+          className="hud-heading-enter pointer-events-auto shrink-0 h-10 md:h-9 px-3.5 rounded-xl bg-[#16100d]/95 border border-[#d8b878]/40 text-[#f5ede0] hover:bg-[#271e19] active:bg-[#2e231c] text-xs font-medium tracking-wide transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-[0_8px_24px_rgba(4,6,12,0.55)] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#d6b062]"
         >
           <ArrowLeft className="w-3.5 h-3.5 text-[#d6b062] shrink-0" aria-hidden="true" />
           <span>К столу</span>
@@ -272,7 +272,7 @@ export function SnowGlobeStudioHud({
         {mobileDrawerOpen && (
           <section
             aria-label={activeTab === 'tree' ? 'Настройка ёлочки' : 'Настройка снеговика'}
-            className="pointer-events-auto mb-2 rounded-2xl bg-[#17110e]/93 border border-[#d8b878]/24 shadow-[0_20px_50px_rgba(4,2,1,0.8),inset_0_1px_0_rgba(245,228,196,0.08)] overflow-hidden"
+            className="hud-popover-enter pointer-events-auto mb-2 rounded-2xl bg-[#17110e]/93 border border-[#d8b878]/24 shadow-[0_20px_50px_rgba(4,2,1,0.8),inset_0_1px_0_rgba(245,228,196,0.08)] overflow-hidden"
             style={{ width: 'min(374px, 94vw)' }}
           >
             {/* Focused 3-Category Sub-Tab Strip */}
@@ -822,7 +822,7 @@ export function SnowGlobeStudioHud({
         {/* Compact Single-Row Mobile Anchor Bar (<= 15% total viewport height with header) */}
         <nav
           aria-label="Мастерская снежного шара"
-          className="pointer-events-auto rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/22 shadow-[0_18px_48px_rgba(5,2,1,0.74),inset_0_1px_0_rgba(245,228,196,0.08)] p-1.5"
+          className="hud-dock-enter pointer-events-auto rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/22 shadow-[0_18px_48px_rgba(5,2,1,0.74),inset_0_1px_0_rgba(245,228,196,0.08)] p-1.5"
           style={{ width: 'min(374px, 94vw)' }}
         >
           <div className="flex items-center gap-1.5">
@@ -908,7 +908,7 @@ export function SnowGlobeStudioHud({
         className="hidden md:flex fixed inset-x-0 bottom-0 z-20 pointer-events-none flex-col items-center px-4"
         style={{ paddingBottom: 'max(0.85rem, env(safe-area-inset-bottom))' }}
       >
-        <div className="pointer-events-auto w-full max-w-[900px] rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/24 shadow-[0_18px_48px_rgba(3,5,12,0.74),inset_0_1px_0_rgba(245,228,196,0.08)] overflow-hidden">
+        <div className="hud-dock-enter pointer-events-auto w-full max-w-[900px] rounded-2xl bg-[#16100d]/96 border border-[#d8b878]/24 shadow-[0_18px_48px_rgba(3,5,12,0.74),inset_0_1px_0_rgba(245,228,196,0.08)] overflow-hidden">
           {/* Header Strip: Mode Tabs + Click Mode + Snowfall + Collapse */}
           <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-b border-[#e7d6b8]/10 bg-[#1d1612]">
             <div className="flex items-center gap-1" role="tablist" aria-label="Объект настройки">

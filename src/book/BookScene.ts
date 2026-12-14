@@ -34,6 +34,7 @@ import {
   type PhotoFrameRig,
 } from './photoFrame';
 import { createCozyWindowRoom, type CozyWindowRoomRig } from './cozyWindowRoom';
+import { STUDIO_BOOKSHELF_PLACEMENT } from './bookshelfGarlandMath';
 import type { CourtyardTrafficSnapshot } from './courtyardTrafficRig';
 import {
   CAMERA_CONTROL_LIMITS,
@@ -42,6 +43,10 @@ import {
   type TouchPoint2D,
 } from './cameraTouchMath';
 import { RIGHT_WINDOW_BOUNDS } from './rightWindowMath';
+import {
+  resolveBrowserPerformanceBudget,
+  type ScenePerformanceBudget,
+} from './performanceProfile';
 import { WINDOW_ROOM_BOUNDS } from './snowMath';
 import { createTroyDiorama, type TroyDioramaRig } from './troyDiorama';
 import { EXTENDED_DESK_METRICS, TROY_DIORAMA_PLACEMENT } from './troyDioramaMath';
@@ -277,8 +282,8 @@ function createRoundedCoverBoardGeometry(
 
 const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; target: [number, number, number] }> = {
   studio: {
-    pos: [-0.52, 4.24, 5.96],
-    target: [-0.58, 0.40, -0.24],
+    pos: [...STUDIO_BOOKSHELF_PLACEMENT.studioCameraPos],
+    target: [...STUDIO_BOOKSHELF_PLACEMENT.studioCameraTarget],
   },
   reading: {
     pos: [0.0, 6.22, 0.52],
@@ -423,6 +428,7 @@ export class BookScene {
   private container: HTMLElement;
   private callbacks: BookSceneCallbacks;
   private isSoftwareGl: boolean;
+  private perfBudget!: ScenePerformanceBudget;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -539,6 +545,8 @@ export class BookScene {
   private renderDirty = false;
   private lastTickTime = 0;
   private disposed = false;
+  private pageHidden = false;
+  private leafChangedFlags = new Uint8Array(0);
 
   // Bound event listeners for clean teardown
   private boundResize: () => void;
@@ -548,6 +556,7 @@ export class BookScene {
   private boundPointerMove: (e: PointerEvent) => void;
   private boundContextLost: (e: Event) => void;
   private boundContextRestored: () => void;
+  private boundVisibilityChange: () => void;
 
   constructor(
     container: HTMLElement,
@@ -591,19 +600,27 @@ export class BookScene {
 
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
+    const preBudget = resolveBrowserPerformanceBudget(this.isSoftwareGl, width, height, 8);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: preBudget.antialias,
       powerPreference: 'high-performance',
     });
+    this.perfBudget = resolveBrowserPerformanceBudget(
+      this.isSoftwareGl,
+      width,
+      height,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = LIGHTING_MOODS.lamp.exposure;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.perfBudget.pixelRatio);
     this.renderer.setSize(width, height);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.maxAnisotropy = Math.min(this.renderer.capabilities.getMaxAnisotropy(), 8);
+    this.renderer.shadowMap.enabled = this.perfBudget.enableShadows;
+    this.renderer.shadowMap.type =
+      this.perfBudget.shadowMapType === 'pcf' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    this.maxAnisotropy = this.perfBudget.maxAnisotropy;
 
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -721,8 +738,23 @@ export class BookScene {
       this.callbacks.onWebGLContextLost?.(false);
       this.requestRender();
     };
+    this.boundVisibilityChange = () => {
+      this.pageHidden = typeof document !== 'undefined' && document.hidden;
+      if (this.pageHidden) {
+        cancelAnimationFrame(this.frameId);
+        window.clearTimeout(this.frameId);
+        this.renderBusy = false;
+        this.lastTickTime = 0;
+      } else {
+        this.lastTickTime = 0;
+        this.requestRender();
+      }
+    };
 
     window.addEventListener('resize', this.boundResize);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.boundVisibilityChange);
+    }
     this.renderer.domElement.addEventListener('pointerdown', this.boundPointerDown, { capture: true });
     this.renderer.domElement.addEventListener('pointerup', this.boundPointerUp);
     this.renderer.domElement.addEventListener('pointercancel', this.boundPointerCancel);
@@ -742,8 +774,11 @@ export class BookScene {
 
     this.keyLight = new THREE.DirectionalLight(mood.keyColor, mood.keyIntensity);
     this.keyLight.position.set(...mood.keyPos);
-    this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.castShadow = this.perfBudget.enableShadows;
+    this.keyLight.shadow.mapSize.set(
+      this.perfBudget.keyShadowMapSize,
+      this.perfBudget.keyShadowMapSize,
+    );
     this.keyLight.shadow.camera.near = 1;
     this.keyLight.shadow.camera.far = 20;
     this.keyLight.shadow.camera.left = -8.4;
@@ -752,7 +787,7 @@ export class BookScene {
     this.keyLight.shadow.camera.bottom = -6.8;
     this.keyLight.shadow.bias = -0.0003;
     this.keyLight.shadow.normalBias = 0.012;
-    this.keyLight.shadow.radius = 2.5;
+    this.keyLight.shadow.radius = this.perfBudget.isMobile ? 1.5 : 2.5;
     this.scene.add(this.keyLight);
 
     this.rimLight = new THREE.DirectionalLight(mood.rimColor, mood.rimIntensity);
@@ -874,7 +909,7 @@ export class BookScene {
     // 1a-ii. Three interactive handcrafted planters on the L-wing with bonsai in the center
     const deskGardenRig = createDeskGardenRig({
       maxAnisotropy: this.maxAnisotropy,
-      isSoftwareGl: this.isSoftwareGl,
+      isSoftwareGl: !this.perfBudget.enableDetailedPropShadows,
       initialState: loadDeskGardenState(),
     });
     this.scene.add(deskGardenRig.root);
@@ -913,7 +948,15 @@ export class BookScene {
       initialWaterSparkle: initialBirdMood.waterSparkle,
       maxAnisotropy: this.maxAnisotropy,
       reducedMotion: prefersReducedMotion,
+      castShadows: this.perfBudget.enableDetailedPropShadows,
     });
+    if (!this.perfBudget.enableDetailedPropShadows) {
+      windowBirdRig.root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = false;
+        }
+      });
+    }
     this.scene.add(windowBirdRig.root);
     this.windowBirdRig = windowBirdRig;
 
@@ -922,6 +965,7 @@ export class BookScene {
       this.reducedMotionQuery = mq;
       this.boundReducedMotionChange = () => {
         this.windowBirdRig?.setReducedMotion(mq.matches);
+        this.windowRoomRig?.setReducedMotion(mq.matches);
         this.requestRender();
       };
       mq.addEventListener?.('change', this.boundReducedMotionChange);
@@ -935,7 +979,10 @@ export class BookScene {
       },
       this.renderer.getPixelRatio(),
       this.isSoftwareGl,
+      this.perfBudget,
     );
+    windowRoomRig.setStudioMode(this.activeCameraPreset === 'studio');
+    windowRoomRig.setReducedMotion(prefersReducedMotion);
     this.scene.add(windowRoomRig.root);
     this.windowRoomRig = windowRoomRig;
 
@@ -980,7 +1027,11 @@ export class BookScene {
     this.scene.add(frameShadow);
 
     // 3b. Handcrafted miniature Battle of Troy & Trojan Horse tabletop diorama on the extended left wing
-    const troyRig = createTroyDiorama(this.maxAnisotropy, !this.isSoftwareGl);
+    const troyRig = createTroyDiorama(
+      this.maxAnisotropy,
+      this.perfBudget.enableTroySpotShadow,
+      this.perfBudget.troyShadowMapSize,
+    );
     troyRig.root.position.set(TROY_DIORAMA_PLACEMENT.centerX, 0, TROY_DIORAMA_PLACEMENT.centerZ);
     this.scene.add(troyRig.root);
     this.troyRig = troyRig;
@@ -1025,7 +1076,11 @@ export class BookScene {
     this.scene.add(plushShadow);
 
     // 4b. Handcrafted walnut-and-brass glass snow globe sitting cleanly to the right of the plush figurine
-    const deskSnowGlobeRig = createDeskSnowGlobeRig({ isSoftwareGl: this.isSoftwareGl });
+    const deskSnowGlobeRig = createDeskSnowGlobeRig({
+      isSoftwareGl: this.isSoftwareGl,
+      flakeCount: this.perfBudget.domeSnowCount,
+      castShadow: this.perfBudget.enableDetailedPropShadows,
+    });
     deskSnowGlobeRig.syncState(this.snowGlobeState);
     this.scene.add(deskSnowGlobeRig.group);
     this.deskSnowGlobeRig = deskSnowGlobeRig;
@@ -1700,6 +1755,7 @@ export class BookScene {
     const prevPreset = this.activeCameraPreset;
     const changed = prevPreset !== preset;
     this.activeCameraPreset = preset;
+    this.windowRoomRig?.setStudioMode(preset === 'studio');
     this.userHasOrbited = false;
     this.rightWindowParallaxTarget.x = 0;
     this.rightWindowParallaxTarget.y = 0;
@@ -2963,7 +3019,7 @@ export class BookScene {
     }
 
     const now = performance.now();
-    if (now - this.lastHoverRaycast < 45) return;
+    if (now - this.lastHoverRaycast < this.perfBudget.pointerHoverThrottleMs) return;
     this.lastHoverRaycast = now;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -3311,6 +3367,7 @@ export class BookScene {
         this.activeCameraPreset = 'studio';
         this.callbacks.onCameraPresetChange?.('studio');
       }
+      this.windowRoomRig?.setStudioMode(this.activeCameraPreset === 'studio');
     }
 
     this.camera.fov = computeResponsiveFov(aspect);
@@ -3368,7 +3425,13 @@ export class BookScene {
 
     let anyActive = false;
     const totalLeaves = this.leaves.length;
-    const changedFlags = new Uint8Array(totalLeaves);
+    if (this.leafChangedFlags.length !== totalLeaves) {
+      this.leafChangedFlags = new Uint8Array(totalLeaves);
+    } else {
+      this.leafChangedFlags.fill(0);
+    }
+    const changedFlags = this.leafChangedFlags;
+    let anyLeafChanged = false;
 
     // 1. Advance spring turns & hover curl for every leaf first (paper turns faster than covers)
     for (let i = 0; i < totalLeaves; i++) {
@@ -3381,16 +3444,19 @@ export class BookScene {
         leaf.turn = res.value;
         leaf.velocity = res.velocity;
         changedFlags[i] = 1;
+        anyLeafChanged = true;
         if (!res.settled) anyActive = true;
       }
 
       if (Math.abs(leaf.targetHoverLift - leaf.hoverLift) > 0.002) {
         leaf.hoverLift = THREE.MathUtils.damp(leaf.hoverLift, leaf.targetHoverLift, 11, dt);
         changedFlags[i] = 1;
+        anyLeafChanged = true;
         anyActive = true;
       } else if (leaf.hoverLift !== leaf.targetHoverLift) {
         leaf.hoverLift = leaf.targetHoverLift;
         changedFlags[i] = 1;
+        anyLeafChanged = true;
       }
     }
 
@@ -3400,19 +3466,20 @@ export class BookScene {
     const openFactorChanged = Math.abs(openFactor - this.lastBookOpenFactor) > 0.0004;
     this.lastBookOpenFactor = openFactor;
 
-    for (let i = 0; i < totalLeaves; i++) {
-      const leaf = this.leaves[i];
-      if (leaf.spec.isCover) {
-        if (changedFlags[i]) {
-          leaf.root.position.y = computeLeafStackY(i, leaf.turn, totalLeaves);
-          leaf.root.rotation.z = leaf.turn * Math.PI;
+    if (anyLeafChanged || openFactorChanged) {
+      for (let i = 0; i < totalLeaves; i++) {
+        const leaf = this.leaves[i];
+        if (leaf.spec.isCover) {
+          if (changedFlags[i]) {
+            leaf.root.position.y = computeLeafStackY(i, leaf.turn, totalLeaves);
+            leaf.root.rotation.z = leaf.turn * Math.PI;
+          }
+        } else if (changedFlags[i] || openFactorChanged) {
+          this.deformPaperLeaf(leaf, i, totalLeaves, openFactor);
         }
-      } else if (changedFlags[i] || openFactorChanged) {
-        this.deformPaperLeaf(leaf, i, totalLeaves, openFactor);
       }
+      this.syncBookTransformAndBlocks(false);
     }
-
-    this.syncBookTransformAndBlocks(false);
 
     // 2. Smooth camera preset / curved window-to-window sweep transition
     if (this.cameraTransitionActive && this.windowSweepActive) {
@@ -3690,14 +3757,17 @@ export class BookScene {
   }
 
   public requestRender(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.pageHidden) return;
     if (this.renderBusy) {
       this.renderDirty = true;
       return;
     }
     this.renderBusy = true;
     this.frameId = requestAnimationFrame((now) => {
-      if (this.disposed) return;
+      if (this.disposed || this.pageHidden) {
+        this.renderBusy = false;
+        return;
+      }
       this.renderDirty = false;
       const rawDt = this.lastTickTime > 0 ? Math.max(0, (now - this.lastTickTime) / 1000) : 1 / 60;
       const dt = Math.min(rawDt, 0.5);
@@ -3719,7 +3789,7 @@ export class BookScene {
       const done = () => {
         if (this.disposed) return;
         this.renderBusy = false;
-        if (stillMoving || this.renderDirty) {
+        if ((stillMoving || this.renderDirty) && !this.pageHidden) {
           this.requestRender();
         } else {
           this.lastTickTime = 0;
@@ -3740,6 +3810,9 @@ export class BookScene {
     window.clearTimeout(this.frameId);
 
     window.removeEventListener('resize', this.boundResize);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.boundVisibilityChange);
+    }
     this.renderer.domElement.removeEventListener('pointerdown', this.boundPointerDown, { capture: true });
     this.renderer.domElement.removeEventListener('pointerup', this.boundPointerUp);
     this.renderer.domElement.removeEventListener('pointercancel', this.boundPointerCancel);

@@ -179,18 +179,30 @@ function applySculptedWingPose(
   activationUnfurl = 0,
   wingSway = 0,
   featherTipRipple = 0,
+  shoulderShrugY = 0,
+  fluffAmount = 0,
 ): void {
   const s = wing.side;
   const u = Math.max(0, Math.min(1, unfold));
   const actU = (1 - u) * Math.max(0, Math.min(0.5, activationUnfurl));
   const sway = (1 - u) * wingSway;
-  const foldLift = (1 - u) * Math.min(0.42, idleSpread * 0.62 + actU * 0.48);
-  const stretchBlend = (1 - u) * Math.max(0, Math.min(0.75, idleExtend + actU * 0.58));
+  const foldLift = (1 - u) * Math.min(0.46, idleSpread * 0.62 + actU * 0.48);
+  const stretchBlend = (1 - u) * Math.max(0, Math.min(0.8, idleExtend + actU * 0.58));
 
-  const foldedRx = wing.foldPitchX - foldLift * 0.18 - stretchBlend * 0.12 + sway * 0.24;
-  const foldedRy = -s * (wing.foldTuckY - foldLift * 0.12 - actU * 0.16);
-  // Lift cohesively away from flank during activation unfurl & sway without splaying or clipping torso
-  const foldedRz = -s * Math.max(0.62, wing.foldDropZ - foldLift * 0.42 - stretchBlend * 0.16 - sway * 0.52);
+  // Adaptive lateral fluff clearance + organic shoulder shrug/breathing lift so thick volumetric
+  // wings ride smoothly outside puffed chest/flank fur shells without ever detaching from the shoulder!
+  const fluffOutX = s * Math.max(0, Math.min(1, fluffAmount)) * 0.0024 * (1 - u * 0.65);
+  const shrugY = shoulderShrugY * (1 - u);
+  wing.shoulder.position.set(
+    wing.restShoulderPos.x + fluffOutX + s * (foldLift * 0.0018 + stretchBlend * 0.0022),
+    wing.restShoulderPos.y + shrugY,
+    wing.restShoulderPos.z - stretchBlend * 0.0025,
+  );
+
+  const foldedRx = wing.foldPitchX - foldLift * 0.16 - stretchBlend * 0.11 + sway * 0.22;
+  const foldedRy = -s * (wing.foldTuckY - foldLift * 0.1 - actU * 0.14);
+  // Lift cohesively away from flank during activation unfurl & stretch while preserving seamless shoulder contact
+  const foldedRz = -s * Math.max(0.84, wing.foldDropZ - foldLift * 0.34 - stretchBlend * 0.18 - sway * 0.42);
 
   // Authentic figure-8 flight wingbeat: pronation twist (Rx), forward/back sweep (Ry), power elevation (Rz)
   const flyRx = 0.08 + wingPronation * 0.85 + flapAngle * 0.1;
@@ -341,6 +353,7 @@ export interface WindowBirdRigOptions {
   initialWaterSparkle?: number;
   maxAnisotropy: number;
   reducedMotion: boolean;
+  castShadows?: boolean;
 }
 
 export interface WindowBirdRig {
@@ -2637,18 +2650,19 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       }
     }
 
-    // 7) Articulated 3D fanned tail rudder (spreads wide during flight, braking flare & window activation sway!)
+    // 7) Articulated 3D fanned tail rudder (spreads wide during flight, braking flare, stretches, ruffles & activation!)
     active.tailPivot.rotation.set(
       active.tailRestRotX + pose.tailPitch * perchWeight + skel.tailPitch * perchWeight + flight.flightTailPitch,
       (skel.tailYaw + actPose.tailSway + calmLullabySway * 0.8) * perchWeight,
       0,
     );
-    const tailSpreadMul = 1 + Math.max(flight.tailSpread * 1.45, actPose.tailFan * 1.15);
+    const tailSpreadMul =
+      1 + Math.max(flight.tailSpread * 1.45, actPose.tailFan * 1.15, skel.tailSpreadExtra * perchWeight);
     for (let i = 0; i < active.tailFeathers.length; i++) {
       active.tailFeathers[i].rotation.y = active.tailBaseYaws[i] * tailSpreadMul;
     }
 
-    // 8) Seamless 3-bone sculpted flapping wings + alula flare + silk-smooth activation unfurl & ripple sway!
+    // 8) Seamless 3-bone sculpted flapping wings + alula flare + shoulder shrugs + adaptive flank clearance!
     const bathWingFlutter =
       floorWaterSplashTimer > 0 && !covered && !reducedMotion
         ? (0.14 + Math.abs(Math.sin(furElapsedSec * 19)) * 0.24) * Math.min(1, floorWaterSplashTimer * 0.85)
@@ -2659,6 +2673,8 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       flight.swingBalanceWingFlutter * 0.9,
       actPose.wingUnfurl * 0.9,
     );
+    const combinedLeftRipple = actPose.featherTipRipple + skel.wingRipple * perchWeight;
+    const combinedRightRipple = -actPose.featherTipRipple * 0.92 - skel.wingRipple * 0.92 * perchWeight;
     applySculptedWingPose(
       active.leftWing,
       flight.wingUnfold,
@@ -2672,7 +2688,9 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       alulaFlare,
       actPose.wingUnfurl,
       actPose.wingSwayLeft,
-      actPose.featherTipRipple,
+      combinedLeftRipple,
+      skel.wingShrugY * perchWeight,
+      combinedFluff,
     );
     applySculptedWingPose(
       active.rightWing,
@@ -2687,7 +2705,9 @@ export function createWindowBirdRig(options: WindowBirdRigOptions): WindowBirdRi
       alulaFlare,
       actPose.wingUnfurl,
       actPose.wingSwayRight,
-      -actPose.featherTipRipple * 0.92,
+      combinedRightRipple,
+      skel.wingShrugY * perchWeight,
+      combinedFluff,
     );
 
     // 9) Recessed anatomical eyes: live micro-saccades + nictitating blink + smiling lower-lid squint + lullaby drowsy gaze!

@@ -102,3 +102,112 @@
   height: 18px;
 }
 
+/* Soft editorial HUD appearance transitions on camera viewpoint changes (compositor-only) */
+@keyframes hudHeadingReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -7px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hudSubtitleReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hudDockSettle {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hudContextualReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hudPopoverReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.982);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hudLabelSwap {
+  0% {
+    opacity: 0.2;
+    transform: translate3d(0, 3px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.hud-heading-enter {
+  animation: hudHeadingReveal 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.hud-subtitle-enter {
+  animation: hudSubtitleReveal 380ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
+}
+
+.hud-dock-enter {
+  animation: hudDockSettle 440ms cubic-bezier(0.16, 1, 0.3, 1) 45ms both;
+}
+
+.hud-dock-initial {
+  animation: hudDockSettle 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.hud-contextual-enter {
+  animation: hudContextualReveal 380ms cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+}
+
+.hud-popover-enter {
+  animation: hudPopoverReveal 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.hud-label-swap {
+  display: inline-block;
+  animation: hudLabelSwap 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-heading-enter,
+  .hud-subtitle-enter,
+  .hud-dock-enter,
+  .hud-dock-initial,
+  .hud-contextual-enter,
+  .hud-popover-enter,
+  .hud-label-swap {
+    animation: none !important;
+  }
+}
+
+

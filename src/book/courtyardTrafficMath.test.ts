@@ -53,7 +53,7 @@ test('road stays strictly in front of both exterior backdrop planes so cars are 
 
 test('single forward car preserves identity as it passes back window, turns corner, and recedes in right window', () => {
   const state = createCourtyardTrafficState(42);
-  assert.equal(state.cars.length, 2);
+  assert.equal(state.cars.length, 1);
   const leadId = state.cars[0].id;
   const leadStyle = state.cars[0].styleId;
   const leadPaint = state.cars[0].paintIndex;
@@ -97,14 +97,19 @@ test('single forward car preserves identity as it passes back window, turns corn
   assert.ok(state.totalCrossWindowCompletions >= 1, 'car should complete its journey cleanly');
 });
 
-test('periodic traffic spawns varied models and colors and separates opposing lanes', () => {
+test('periodic traffic spawns varied models and colors rarely with peaceful empty pauses and lane separation', () => {
   const state = createCourtyardTrafficState(1337);
   const seenStyles = new Set<string>();
   const seenPaints = new Set<number>();
   const seenDirections = new Set<number>();
+  let emptySteps = 0;
+  let maxConcurrent = 0;
 
-  for (let step = 0; step < 3000; step++) {
+  // Simulate 10 minutes of quiet winter evening (12000 * 0.05s = 600s)
+  for (let step = 0; step < 12000; step++) {
     stepCourtyardTrafficState(state, 0.05);
+    if (state.cars.length === 0) emptySteps += 1;
+    if (state.cars.length > maxConcurrent) maxConcurrent = state.cars.length;
     for (const car of state.cars) {
       seenStyles.add(car.styleId);
       seenPaints.add(car.paintIndex);
@@ -129,6 +134,15 @@ test('periodic traffic spawns varied models and colors and separates opposing la
   assert.ok(seenStyles.size >= 3, `expected varied car models, got ${seenStyles.size} of ${COURTYARD_CAR_STYLES.length}`);
   assert.ok(seenPaints.size >= 4, `expected varied car paints, got ${seenPaints.size} of ${COURTYARD_CAR_PAINTS.length}`);
   assert.equal(seenDirections.size, 2, 'traffic should include both primary courtyard->street and return flows');
+  assert.ok(maxConcurrent <= 2, `rare courtyard traffic should never crowd road (maxConcurrent=${maxConcurrent})`);
+  assert.ok(
+    emptySteps > 1200,
+    `winter courtyard should have generous calm empty stretches without cars (emptySec=${(emptySteps * 0.05).toFixed(1)}s)`,
+  );
+  assert.ok(
+    state.totalSpawned <= 24,
+    `over 10 minutes cars should remain occasional rather than constant (spawned=${state.totalSpawned})`,
+  );
 });
 
 test('traffic lighting profile adapts cleanly across daylight, lamp, twilight, and blood moon', () => {
@@ -265,9 +279,10 @@ test('Window 2 road path stays grounded on the real snowy lane and tucks its far
 
 test('dead-end courtyard U-turn smoothly reverses a Window 2 car back into the return lane with zero jumps', () => {
   const state = createCourtyardTrafficState(2026);
-  // Track the second initial car, which is scheduled to perform a snowy courtyard U-turn in Window 2
-  const turnCar = state.cars[1];
-  assert.equal(turnCar.willTurnAround, true, 'Window 2 car should be scheduled for dead-end turnaround');
+  // Schedule the lead car inside Window 2 to execute a snowy courtyard dead-end U-turn
+  const turnCar = state.cars[0];
+  turnCar.progress = 0.72;
+  turnCar.willTurnAround = true;
   const trackedId = turnCar.id;
   // Isolate to verify pure U-turn continuity without traffic interference
   state.cars = [turnCar];

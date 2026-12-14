@@ -166,7 +166,7 @@ export function WindowBirdHud({
       data-testid="window-bird-hud"
       className="fixed inset-x-0 bottom-[4.85rem] sm:inset-x-auto sm:right-6 sm:bottom-[5.25rem] z-20 pointer-events-none flex justify-center sm:block px-3 sm:px-0"
     >
-      <div className="pointer-events-auto w-full max-w-[390px] sm:w-[312px] max-h-[calc(100vh-8.5rem)] overflow-y-auto rounded-2xl bg-[#16100d]/95 border border-[#d8b878]/28 shadow-[0_14px_40px_rgba(5,3,2,0.82)] text-[#f3eadc]">
+      <div className="hud-contextual-enter pointer-events-auto w-full max-w-[390px] sm:w-[312px] max-h-[calc(100vh-8.5rem)] overflow-y-auto rounded-2xl bg-[#16100d]/95 border border-[#d8b878]/28 shadow-[0_14px_40px_rgba(5,3,2,0.82)] text-[#f3eadc]">
         {/* Compact walnut-and-bronze header with live mood summary */}
         <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[#d8b878]/16">
           <div className="min-w-0">

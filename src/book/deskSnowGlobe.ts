@@ -89,7 +89,11 @@ function createInteriorSnowFloorGeometry(
  * desk to the right of the chibi plush figurine. Displays a crystal-clear live 1:1
  * miniature of the user's decorated Christmas tree and snowman inside an optical dome.
  */
-export function createDeskSnowGlobeRig(options: { isSoftwareGl: boolean }): DeskSnowGlobeRig {
+export function createDeskSnowGlobeRig(options: {
+  isSoftwareGl: boolean;
+  flakeCount?: number;
+  castShadow?: boolean;
+}): DeskSnowGlobeRig {
   const group = new THREE.Group();
   group.name = 'DeskSnowGlobe';
   group.position.set(
@@ -133,7 +137,7 @@ export function createDeskSnowGlobeRig(options: { isSoftwareGl: boolean }): Desk
     envMapIntensity: 0.85,
   });
   const baseMesh = new THREE.Mesh(new THREE.LatheGeometry(baseProfile, 48), walnutMat);
-  baseMesh.castShadow = !options.isSoftwareGl;
+  baseMesh.castShadow = options.castShadow ?? !options.isSoftwareGl;
   baseMesh.receiveShadow = !options.isSoftwareGl;
   group.add(baseMesh);
 
@@ -307,7 +311,7 @@ export function createDeskSnowGlobeRig(options: { isSoftwareGl: boolean }): Desk
   group.add(innerGlowSprite);
 
   // 4. Gently Swirling Miniature Snow Particles confined inside the Glass Sphere
-  const flakeCount = options.isSoftwareGl ? 68 : 115;
+  const flakeCount = options.flakeCount ?? (options.isSoftwareGl ? 68 : 115);
   const domeSnow = createDomeSnowField(flakeCount, domeR * 0.90, 4201);
   const snowGeom = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(domeSnow.positions, 3);

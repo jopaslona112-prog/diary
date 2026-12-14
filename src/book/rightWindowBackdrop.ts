@@ -392,7 +392,10 @@ export function createRightSideWindow(
   onTextureReady?: () => void,
   isSoftwareGl: boolean = false,
   omitLegacyVista: boolean = false,
+  options?: { snowCount?: number; enableFillLight?: boolean },
 ): RightWindowRig {
+  const snowCount = options?.snowCount ?? 220;
+  const enableFillLight = options?.enableFillLight ?? true;
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
@@ -1286,44 +1289,48 @@ export function createRightSideWindow(
   );
   winFrame.add(underWindowSnowBank);
 
-  // 5. Gently Concave Perspective-Processed Winter Courtyard Cyclorama (real 3D depth outside the glass!)
-  const vistaProcessor = createRightWindowVistaProcessor(anisotropy, onTextureReady, isSoftwareGl);
-  trackTex(vistaProcessor.texture);
+  // 5. Gently Concave Perspective-Processed Winter Courtyard Cyclorama (skipped completely when unified panorama is active!)
+  let vistaProcessor: ReturnType<typeof createRightWindowVistaProcessor> | null = null;
+  let vistaParallax: ReturnType<typeof createWindowParallaxMaterial> | null = null;
 
-  const vistaGeo = trackGeo(new THREE.PlaneGeometry(vistaWidthZ, vistaHeightY, 44, 16));
-  const vPos = vistaGeo.attributes.position as THREE.BufferAttribute;
-  const baseLocalDepth = vistaDistanceX - wallInnerX;
-  for (let i = 0; i < vPos.count; i++) {
-    const vx = vPos.getX(i);
-    const u = (vx + vistaWidthZ * 0.5) / vistaWidthZ;
-    // Curve edges smoothly inward (+Z in winFrame local space = closer to room -X)
-    const worldX = evaluateRightVistaCurveX(u, vistaDistanceX, vistaCurveDepth);
-    const curveForwardOffset = vistaDistanceX - worldX;
-    vPos.setZ(i, curveForwardOffset);
+  if (!omitLegacyVista) {
+    vistaProcessor = createRightWindowVistaProcessor(anisotropy, onTextureReady, isSoftwareGl);
+    trackTex(vistaProcessor.texture);
+
+    const vistaGeo = trackGeo(new THREE.PlaneGeometry(vistaWidthZ, vistaHeightY, 44, 16));
+    const vPos = vistaGeo.attributes.position as THREE.BufferAttribute;
+    const baseLocalDepth = vistaDistanceX - wallInnerX;
+    for (let i = 0; i < vPos.count; i++) {
+      const vx = vPos.getX(i);
+      const u = (vx + vistaWidthZ * 0.5) / vistaWidthZ;
+      // Curve edges smoothly inward (+Z in winFrame local space = closer to room -X)
+      const worldX = evaluateRightVistaCurveX(u, vistaDistanceX, vistaCurveDepth);
+      const curveForwardOffset = vistaDistanceX - worldX;
+      vPos.setZ(i, curveForwardOffset);
+    }
+    vPos.needsUpdate = true;
+    vistaGeo.computeVertexNormals();
+
+    vistaParallax = createWindowParallaxMaterial({
+      kind: 'right-street',
+      colorMap: vistaProcessor.texture,
+      textureWidth: isSoftwareGl ? 1280 : RIGHT_VISTA_W,
+      textureHeight: isSoftwareGl ? 720 : RIGHT_VISTA_H,
+      parallaxScale: 0.005,
+      sharpenStrength: 0.28,
+      clarityBoost: 0.08,
+      depthHazeColor: SHARED_EXTERIOR_PALETTE.lamp.mistHex,
+      depthHazeStrength: 0.13,
+      tintColor: 0xffffff,
+      isSoftwareGl,
+    });
+    trackTex(vistaParallax.depthTexture);
+    const vistaMat = trackMat(vistaParallax.material);
+    const vistaMesh = new THREE.Mesh(vistaGeo, vistaMat);
+    vistaMesh.position.set(0, vistaCenterY, -baseLocalDepth);
+    vistaMesh.renderOrder = 0;
+    winFrame.add(vistaMesh);
   }
-  vPos.needsUpdate = true;
-  vistaGeo.computeVertexNormals();
-
-  const vistaParallax = createWindowParallaxMaterial({
-    kind: 'right-street',
-    colorMap: vistaProcessor.texture,
-    textureWidth: isSoftwareGl ? 1280 : RIGHT_VISTA_W,
-    textureHeight: isSoftwareGl ? 720 : RIGHT_VISTA_H,
-    parallaxScale: 0.005,
-    sharpenStrength: 0.28,
-    clarityBoost: 0.08,
-    depthHazeColor: SHARED_EXTERIOR_PALETTE.lamp.mistHex,
-    depthHazeStrength: 0.13,
-    tintColor: 0xffffff,
-    isSoftwareGl,
-  });
-  trackTex(vistaParallax.depthTexture);
-  const vistaMat = trackMat(vistaParallax.material);
-  const vistaMesh = new THREE.Mesh(vistaGeo, vistaMat);
-  vistaMesh.position.set(0, vistaCenterY, -baseLocalDepth);
-  vistaMesh.renderOrder = 0;
-  vistaMesh.visible = !omitLegacyVista;
-  winFrame.add(vistaMesh);
 
   // 5b. Matching mid-depth translucent winter mist veil & exterior top icicles (echoes back window depth)
   const mistCanvas = document.createElement('canvas');
@@ -1378,7 +1385,7 @@ export function createRightSideWindow(
   }
 
   // 6. Dedicated falling 3D exterior snow drifting outside the right window between glass & apartment building
-  const rightSnowField: SnowFieldData = createSnowField(220, snowBounds, 202699);
+  const rightSnowField: SnowFieldData = createSnowField(snowCount, snowBounds, 202699);
   const snowGeo = trackGeo(new THREE.BufferGeometry());
   const snowPosAttr = new THREE.BufferAttribute(rightSnowField.positions, 3);
   snowPosAttr.setUsage(THREE.DynamicDrawUsage);
@@ -1643,9 +1650,12 @@ export function createRightSideWindow(
   parallaxDiorama.add(rightLampGroup);
 
   // Subtle cool winter daylight / blue-hour bounce entering through the right window glass
+  // Omitted from the scene graph on mobile GPUs to keep PBR fragment PointLight loops lightweight
   const rightWindowFill = new THREE.PointLight(0x98bde8, 1.05, 9.5, 1.6);
   rightWindowFill.position.set(wallInnerX - 0.55, 1.95, centerZ);
-  group.add(rightWindowFill);
+  if (enableFillLight) {
+    group.add(rightWindowFill);
+  }
 
   let baseRightFillIntensity = 1.08;
   let currentCloseFactor = 0;
@@ -1755,8 +1765,8 @@ export function createRightSideWindow(
     }
 
     if (isBlood) {
-      vistaParallax.setTintHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
-      vistaParallax.setDepthHaze(BLOOD_MOON_SCENE_PALETTE.mistTint, 0.18);
+      vistaParallax?.setTintHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
+      vistaParallax?.setDepthHaze(BLOOD_MOON_SCENE_PALETTE.mistTint, 0.18);
       snowBankMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowBankTint);
       parallaxSnowMat.color.setHex(BLOOD_MOON_SCENE_PALETTE.snowBankTint);
       parallaxSnowMat.emissive.setHex(0x4a1824);
@@ -1771,8 +1781,8 @@ export function createRightSideWindow(
       rightWindowFill.color.setHex(BLOOD_MOON_SCENE_PALETTE.windowMoonFill);
       baseRightFillIntensity = 2.05;
     } else {
-      vistaParallax.setTintHex(0xffffff);
-      vistaParallax.setDepthHaze(pal.mistHex, mood === 'twilight' ? 0.17 : mood === 'daylight' ? 0.11 : 0.14);
+      vistaParallax?.setTintHex(0xffffff);
+      vistaParallax?.setDepthHaze(pal.mistHex, mood === 'twilight' ? 0.17 : mood === 'daylight' ? 0.11 : 0.14);
       snowBankMat.color.setHex(pal.snowBankHex);
       parallaxSnowMat.color.setHex(pal.snowBankHex);
       rightMistMat.color.setHex(pal.mistHex);
@@ -1816,7 +1826,7 @@ export function createRightSideWindow(
     if (mood !== 'twilight') {
       bloodMoonActive = false;
     }
-    vistaProcessor.applyMood(mood);
+    vistaProcessor?.applyMood(mood);
     applyRightWindowAppearance();
   };
 
@@ -1848,7 +1858,7 @@ export function createRightSideWindow(
   };
 
   const update = (dt: number, elapsedSec: number) => {
-    vistaParallax.setTime(elapsedSec);
+    vistaParallax?.setTime(elapsedSec);
     stepSnowField(rightSnowField, dt, elapsedSec);
     snowPosAttr.needsUpdate = true;
 
@@ -1900,7 +1910,9 @@ export function createRightSideWindow(
     update,
     setMood,
     setBloodMoon,
-    setParallaxShift: vistaParallax.setParallaxShift,
+    setParallaxShift: (nx: number, ny: number) => {
+      vistaParallax?.setParallaxShift(nx, ny);
+    },
     isBloodShadeActive,
     isBloodShadeAlive: () => shadeAliveState.alive,
     getBloodShadeClickCount: () => shadeAliveState.clickCount,

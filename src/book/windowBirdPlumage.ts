@@ -71,6 +71,7 @@ export interface AvianWingRig {
   foldPitchX: number;
   foldTuckY: number;
   foldDropZ: number;
+  restShoulderPos: THREE.Vector3;
 }
 
 export interface SculptedBirdParts {
@@ -1090,18 +1091,21 @@ function createSolidFeatherBladeTextures(
 
   const sideGrad = cCtx.createLinearGradient(0, 0, w, 0);
   sideGrad.addColorStop(0.0, palette.edgeHex);
-  sideGrad.addColorStop(0.18, 'rgba(0,0,0,0)');
-  sideGrad.addColorStop(0.82, 'rgba(0,0,0,0)');
+  sideGrad.addColorStop(0.11, 'rgba(0,0,0,0)');
+  sideGrad.addColorStop(0.89, 'rgba(0,0,0,0)');
   sideGrad.addColorStop(1.0, palette.edgeHex);
+  cCtx.save();
+  cCtx.globalAlpha = 0.42;
   cCtx.fillStyle = sideGrad;
   cCtx.fillRect(0, 0, w, h);
+  cCtx.restore();
 
   // Subtle satin-sheen specular band along outer feather vane for authentic directional iridescence read
   const vaneSheen = cCtx.createLinearGradient(0, 0, w, 0);
   vaneSheen.addColorStop(0.0, 'rgba(255, 252, 245, 0.0)');
-  vaneSheen.addColorStop(0.28, 'rgba(255, 250, 238, 0.08)');
+  vaneSheen.addColorStop(0.28, 'rgba(255, 250, 238, 0.07)');
   vaneSheen.addColorStop(0.5, 'rgba(0, 0, 0, 0.0)');
-  vaneSheen.addColorStop(0.72, 'rgba(255, 250, 238, 0.11)');
+  vaneSheen.addColorStop(0.72, 'rgba(255, 250, 238, 0.09)');
   vaneSheen.addColorStop(1.0, 'rgba(255, 252, 245, 0.0)');
   cCtx.fillStyle = vaneSheen;
   cCtx.fillRect(0, 0, w, h);
@@ -1126,12 +1130,15 @@ function createSolidFeatherBladeTextures(
   }
 
   // Delicate pearlescent mother-of-pearl veil concentrated at the distal feather tip (y=0 -> uv.y=1)
-  const pearlTip = cCtx.createLinearGradient(0, 0, 0, h * 0.28);
-  pearlTip.addColorStop(0.0, palette.pearlTipHex ?? 'rgba(252, 248, 255, 0.24)');
-  pearlTip.addColorStop(0.45, palette.pearlTipHex ?? 'rgba(244, 248, 255, 0.1)');
+  const pearlTip = cCtx.createLinearGradient(0, 0, 0, h * 0.24);
+  pearlTip.addColorStop(0.0, palette.pearlTipHex ?? 'rgba(252, 248, 255, 0.14)');
+  pearlTip.addColorStop(0.45, palette.pearlTipHex ?? 'rgba(244, 248, 255, 0.06)');
   pearlTip.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+  cCtx.save();
+  cCtx.globalAlpha = 0.58;
   cCtx.fillStyle = pearlTip;
-  cCtx.fillRect(0, 0, w, h * 0.28);
+  cCtx.fillRect(0, 0, w, h * 0.24);
+  cCtx.restore();
 
   // Soft basal overlap shadow near quill insertion root so overlapping flight feathers show rich depth
   const rootShade = cCtx.createLinearGradient(0, h, 0, h * 0.62);
@@ -1829,7 +1836,7 @@ function createSculptedAvianTorsoGeometry(
   rumpSweepBack: number,
 ): THREE.BufferGeometry {
   const pts = profilePoints.map(([r, y]) => new THREE.Vector2(r, y));
-  const geo = new THREE.LatheGeometry(pts, 40, Math.PI / 2);
+  const geo = new THREE.LatheGeometry(pts, 44, Math.PI / 2);
   const pos = geo.attributes.position;
   let minY = Infinity;
   let maxY = -Infinity;
@@ -1845,25 +1852,80 @@ function createSculptedAvianTorsoGeometry(
     let y = pos.getY(i);
     let z = pos.getZ(i) * scaleZ;
     const t = (y - minY) / spanY;
+    const radialXZ = Math.hypot(x, z) || 1;
+    const lateralFrac = Math.abs(x) / radialXZ;
 
     if (z > 0) {
-      const chestEnv = Math.sin(Math.pow(Math.max(0, Math.min(1, t)), 0.85) * Math.PI);
-      z += chestBulge * chestEnv;
+      // Sculpted organic pectoral keel breast fullness visible cleanly from the front
+      const chestEnv = Math.sin(Math.pow(Math.max(0, Math.min(1, t)), 0.84) * Math.PI);
+      const keelFocus = Math.pow(Math.max(0, z / radialXZ), 1.35);
+      z += chestBulge * chestEnv * (0.86 + 0.32 * keelFocus);
+      // Soft plush pectoral rounding right above the lower chest
+      x *= 1 + chestEnv * (1 - lateralFrac * 0.5) * 0.035;
     } else {
       const backFlat = Math.sin(t * Math.PI) * 0.14;
       z *= 1 - backFlat;
+    }
+
+    // Gentle sculpted lateral wing-seat flank tuck so thick volumetric folded wings nestle
+    // snugly along the sides with strictly positive clearance & zero texture clipping!
+    if (lateralFrac > 0.62 && t > 0.22 && t < 0.84) {
+      const sideFactor = Math.pow((lateralFrac - 0.62) / 0.38, 1.35);
+      const vertFactor = Math.sin(((t - 0.22) / 0.62) * Math.PI);
+      const backBias = z < 0.018 ? 1.0 : Math.max(0.25, 1 - (z - 0.018) * 18);
+      x *= 1 - sideFactor * vertFactor * backBias * 0.105;
     }
 
     const rumpEnv = Math.pow(Math.max(0, 1 - t / 0.45), 1.6);
     const shoulderEnv = Math.pow(Math.max(0, (t - 0.65) / 0.35), 1.4);
     z -= rumpSweepBack * rumpEnv;
     z += 0.012 * shoulderEnv;
-    x *= 1 - rumpEnv * 0.18;
+    x *= 1 - rumpEnv * 0.21;
 
     pos.setXYZ(i, x, y, z);
   }
   pos.needsUpdate = true;
   geo.rotateX(tiltX);
+  geo.computeVertexNormals();
+  return ensureUv2(ctx.trackGeo(geo));
+}
+
+/**
+ * Builds a smoothly flared anatomical avian neck/mantle collar transitioning continuously
+ * from the upper pectoral breast into the skull base (eliminates spherical step seams from front view).
+ */
+function createSculptedAvianNeckGeometry(
+  ctx: BirdPlumageFactoryContext,
+  radius: number,
+  scaleX: number,
+  scaleY: number,
+  scaleZ: number,
+): THREE.BufferGeometry {
+  // Smoothly tapered avian neck collar that nests flush INSIDE the upper chest & head fur shells
+  // (never protruding outward as a hard lower lip across the breast plumage transition!)
+  const pts = [
+    new THREE.Vector2(0.0, -radius * 0.92),
+    new THREE.Vector2(radius * 0.58, -radius * 0.8),
+    new THREE.Vector2(radius * 0.86, -radius * 0.36),
+    new THREE.Vector2(radius * 0.94, 0.08 * radius),
+    new THREE.Vector2(radius * 0.82, radius * 0.56),
+    new THREE.Vector2(radius * 0.54, radius * 0.88),
+    new THREE.Vector2(0.0, radius * 0.96),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 28, Math.PI / 2);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) * scaleX;
+    const y = pos.getY(i) * scaleY;
+    let z = pos.getZ(i) * scaleZ;
+    // Tuck lower front base gently inward into the upper torso so no sharp rim crosses the chest bib
+    if (z > 0 && y < -radius * 0.18 * scaleY) {
+      const lowT = Math.min(1, (-y - radius * 0.18 * scaleY) / (radius * 0.74 * scaleY));
+      z -= radius * 0.14 * lowT;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
   geo.computeVertexNormals();
   return ensureUv2(ctx.trackGeo(geo));
 }
@@ -1879,43 +1941,55 @@ function createSculptedAvianHeadGeometry(
   eyeZ: number,
   foreheadSlope: number,
 ): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(radius, 36, 26);
+  const geo = new THREE.SphereGeometry(radius, 38, 28);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i) * scaleX;
     let y = pos.getY(i) * scaleY;
     let z = pos.getZ(i) * scaleZ;
 
-    if (z > 0 && y > -radius * 0.15) {
+    if (z > 0 && y > -radius * 0.18) {
       const frontT = Math.min(1, z / (radius * scaleZ));
       const topT = Math.max(0, (y + radius * 0.1) / (radius * scaleY));
-      y -= foreheadSlope * frontT * topT * 0.65;
-      x *= 1 - frontT * frontT * 0.22;
-      z += frontT * (1 - topT * 0.5) * radius * 0.12;
+      y -= foreheadSlope * frontT * topT * 0.68;
+      // Sleek tapered avian lore/forehead wedge leading cleanly into the beak base from front view
+      x *= 1 - frontT * frontT * 0.26;
+      z += frontT * (1 - topT * 0.48) * radius * 0.14;
     }
 
-    if (y < 0 && z > -radius * 0.3) {
-      const cheekEnv = Math.max(0, 1 - Math.abs(y + radius * 0.25) / (radius * 0.55));
-      x *= 1 + cheekEnv * 0.06;
+    // Natural plush feathered malar cheeks (full soft curve below eyes without harsh ball edges)
+    if (y < radius * 0.08 && z > -radius * 0.35) {
+      const cheekEnv = Math.max(0, 1 - Math.abs(y + radius * 0.22) / (radius * 0.56));
+      const sideBias = Math.min(1, Math.abs(x) / (radius * 0.65));
+      x *= 1 + cheekEnv * (0.075 + sideBias * 0.035);
+      if (z > 0) {
+        z += cheekEnv * radius * 0.032;
+      }
+    }
+
+    // Subtle soft throat-to-neck underside taper so head meets neck without pinching
+    if (y < -radius * 0.42) {
+      const chinT = Math.min(1, (-y - radius * 0.42) / (radius * 0.52));
+      z += chinT * radius * 0.05;
     }
 
     // Contoured orbital socket recess + delicate raised supraorbital brow ridge so eyes sit deep & lifelike
     const distSocket = Math.hypot(Math.abs(x) - eyeX, y - eyeY, z - eyeZ);
     if (distSocket < radius * 0.4) {
       const indent = Math.cos((distSocket / (radius * 0.4)) * Math.PI * 0.5);
-      const depth = indent * indent * radius * 0.135;
+      const depth = indent * indent * radius * 0.138;
       const len = Math.hypot(x, y, z) || 1;
       x -= (x / len) * depth;
-      y -= (y / len) * depth * 0.35;
-      z -= (z / len) * depth * 0.52;
-    } else if (distSocket < radius * 0.62 && y > eyeY + radius * 0.06) {
-      // Subtle feathered brow arch framing upper eye socket
-      const browRing = Math.sin(((distSocket - radius * 0.4) / (radius * 0.22)) * Math.PI);
-      const browBoost = browRing * radius * 0.036;
+      y -= (y / len) * depth * 0.34;
+      z -= (z / len) * depth * 0.5;
+    } else if (distSocket < radius * 0.64 && y > eyeY + radius * 0.04) {
+      // Subtle feathered brow arch framing upper eye socket cleanly from front & 3/4 angles
+      const browRing = Math.sin(((distSocket - radius * 0.4) / (radius * 0.24)) * Math.PI);
+      const browBoost = browRing * radius * 0.042;
       const len = Math.hypot(x, y, z) || 1;
       x += (x / len) * browBoost;
       y += browBoost * 0.55;
-      z += (z / len) * browBoost * 0.4;
+      z += (z / len) * browBoost * 0.44;
     }
 
     pos.setXYZ(i, x, y, z);
@@ -1925,6 +1999,12 @@ function createSculptedAvianHeadGeometry(
   return ensureUv2(ctx.trackGeo(geo));
 }
 
+/**
+ * Builds a plush, genuinely volumetric 3D avian feather blade with:
+ * - Thick rounded beveled outer/inner vane edges (8-point airfoil ring, zero razor-thin knife edges!),
+ * - Subtle lateral vane cup curvature so folded wings hug the torso silhouette seamlessly,
+ * - Cleanly closed, smoothly rounded distal feather tip cap (no open hollow tube ends!).
+ */
 function createSculpted3DFeatherBladeGeometry(
   ctx: BirdPlumageFactoryContext,
   length: number,
@@ -1932,9 +2012,10 @@ function createSculpted3DFeatherBladeGeometry(
   thickness: number,
   archY: number,
   tipDroop = 0.003,
+  cupDepth = 0.0012,
 ): THREE.BufferGeometry {
   const segsV = 9;
-  const ringPts = 6;
+  const ringPts = 8;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -1944,19 +2025,25 @@ function createSculpted3DFeatherBladeGeometry(
     const z = -v * length;
     const widthEnv =
       v < 0.12
-        ? 0.5 + (v / 0.12) * 0.5
-        : Math.pow(Math.max(0.02, Math.sin(Math.pow(1 - v, 0.72) * Math.PI * 0.88 + 0.12)), 0.74);
+        ? 0.58 + (v / 0.12) * 0.42
+        : Math.pow(Math.max(0.05, Math.sin(Math.pow(1 - v, 0.7) * Math.PI * 0.88 + 0.12)), 0.72);
     const halfW = maxWidth * 0.5 * widthEnv;
-    const thick = thickness * (1 - v * 0.72) * Math.min(1, 0.55 + v * 3);
+    // Maintain tangible rounded bevel thickness all the way to the distal vane edges!
+    const thick = thickness * (1 - v * 0.52) * Math.min(1, 0.65 + v * 2.4);
+    const edgeThick = thick * 0.42;
     const centerY = Math.sin(v * Math.PI) * archY - v * v * tipDroop;
+    const cup = cupDepth * widthEnv * Math.sin(v * Math.PI * 0.92 + 0.08);
 
+    // 8-vertex rounded plump airfoil cross-section (thick soft outer & inner margins + rounded belly)
     const profile: Array<[number, number, number]> = [
-      [-halfW, centerY, 0.0],
-      [-halfW * 0.48, centerY + thick * 0.78, 0.25],
-      [0, centerY + thick * 1.14, 0.5],
-      [halfW * 0.48, centerY + thick * 0.78, 0.75],
-      [halfW, centerY, 1.0],
-      [0, centerY - thick * 0.32, 0.5],
+      [-halfW, centerY - cup * 0.85, 0.0],
+      [-halfW * 0.78, centerY + edgeThick * 0.92 - cup * 0.35, 0.14],
+      [-halfW * 0.34, centerY + thick * 0.98, 0.34],
+      [0, centerY + thick * 1.18, 0.5],
+      [halfW * 0.34, centerY + thick * 0.98, 0.66],
+      [halfW * 0.78, centerY + edgeThick * 0.92 - cup * 0.35, 0.86],
+      [halfW, centerY - cup * 0.85, 1.0],
+      [0, centerY - thick * 0.46, 0.5],
     ];
 
     for (let ir = 0; ir < ringPts; ir++) {
@@ -1979,6 +2066,17 @@ function createSculpted3DFeatherBladeGeometry(
     }
   }
 
+  // Smooth rounded tip cap closing the distal vane cleanly so edge views never look hollow or cut off
+  const tipCenterIdx = positions.length / 3;
+  const tipY = Math.sin(Math.PI) * archY - tipDroop;
+  positions.push(0, tipY + thickness * 0.1, -length * 1.028);
+  uvs.push(0.5, 1.0);
+  const lastRow = segsV * ringPts;
+  for (let ir = 0; ir < ringPts; ir++) {
+    const next = (ir + 1) % ringPts;
+    indices.push(lastRow + ir, lastRow + next, tipCenterIdx);
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
@@ -1987,6 +2085,11 @@ function createSculpted3DFeatherBladeGeometry(
   return ensureUv2(ctx.trackGeo(geo));
 }
 
+/**
+ * Builds a plush, cambered 3D volumetric avian wing airfoil covert/shoulder cushion
+ * with a thick rolled rounded leading edge (clearly volumetric from the front view),
+ * soft feathered trailing edge thickness, and gentle ventral concavity hugging the flank.
+ */
 function createWingAirfoilCovertGeometry(
   ctx: BirdPlumageFactoryContext,
   side: -1 | 1,
@@ -1995,24 +2098,28 @@ function createWingAirfoilCovertGeometry(
   thickness: number,
   startX = 0,
 ): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 24, 16);
+  const geo = new THREE.SphereGeometry(1, 28, 18);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const ux = pos.getX(i);
     const uy = pos.getY(i);
     const uz = pos.getZ(i);
 
-    const tSpan = (ux + 1) * 0.5;
+    // Preserve strictly positive dx/dux (> 0) for BOTH side = +1 and side = -1 so triangle winding
+    // and outward vertex normals NEVER invert inside-out on the left wing (side = -1)!
+    const tSpan = side > 0 ? (ux + 1) * 0.5 : (1 - ux) * 0.5;
     const x = startX + side * tSpan * span;
-    const chordTaper = 1 - tSpan * 0.24;
-    const z = (uz * 0.5 - 0.14) * chord * chordTaper;
+    const chordTaper = 1 - tSpan * 0.2;
+    const z = (uz * 0.5 - 0.1) * chord * chordTaper;
 
-    const camber = (1 - uz * uz) * thickness * 0.38;
-    const leadWeight = uz > 0 ? 1.0 : 0.6;
+    // Plush rounded leading edge (+Z) + generous trailing bevel so edges read thick & soft from every angle
+    const camber = (1 - uz * uz) * thickness * 0.46;
+    const spanArch = Math.sin(tSpan * Math.PI) * thickness * 0.22;
+    const leadWeight = uz > 0 ? 1.12 : 0.78;
     const y =
       uy >= 0
-        ? uy * thickness * 0.66 * leadWeight + camber
-        : uy * thickness * 0.22 * leadWeight + camber * 0.44;
+        ? uy * thickness * 0.84 * leadWeight + camber + spanArch
+        : uy * thickness * 0.34 * leadWeight + camber * 0.42 + spanArch * 0.45;
 
     pos.setXYZ(i, x, y, z);
   }
@@ -2045,49 +2152,66 @@ function buildSculptedFlappingWing(
   const shoulder = new THREE.Group();
   shoulder.rotation.order = 'XYZ';
 
-  // 0) Sleek dorsal scapular & leading-edge shoulder bridge positioned cleanly above the covert tier
+  // 0) Plush volumetric dorsal scapular cushion + continuous medial shoulder bridge + rounded wing-bow
+  //    giving the folded wing rich, cohesive, pillowy 3D volume from the front view with ZERO shoulder gap!
   const scapularGeo = createWingAirfoilCovertGeometry(
     ctx,
     side,
-    spec.span1 * 1.28,
-    spec.chord * 0.8,
-    0.0072,
-    -side * 0.008,
+    spec.span1 * 1.64,
+    spec.chord * 0.96,
+    0.0142,
+    -side * 0.015,
   );
   const shoulderMesh = new THREE.Mesh(scapularGeo, covertMat);
-  shoulderMesh.position.set(0, 0.0076, spec.chord * 0.14);
+  shoulderMesh.position.set(0, 0.0062, spec.chord * 0.11);
   shoulderMesh.castShadow = true;
   shoulderMesh.receiveShadow = true;
   shoulder.add(shoulderMesh);
+
+  // Rounded front wing-bow (carpal bend bolster) bridging smoothly to the flank so edges read plush & continuous!
+  const wingBowGeo = createWingAirfoilCovertGeometry(
+    ctx,
+    side,
+    spec.span1 * 1.24,
+    spec.chord * 0.46,
+    0.0118,
+    -side * 0.012,
+  );
+  const wingBowMesh = new THREE.Mesh(wingBowGeo, covertMat);
+  wingBowMesh.position.set(0, 0.0058, spec.chord * 0.29);
+  wingBowMesh.castShadow = true;
+  wingBowMesh.receiveShadow = true;
+  shoulder.add(wingBowMesh);
 
   if (whiteMirrorMat) {
     const mirrorGeo = createWingAirfoilCovertGeometry(
       ctx,
       side,
-      spec.span1 * 1.12,
-      spec.chord * 0.34,
-      0.0052,
-      -side * 0.002,
+      spec.span1 * 1.18,
+      spec.chord * 0.38,
+      0.0082,
+      -side * 0.004,
     );
     const mirrorMesh = new THREE.Mesh(mirrorGeo, whiteMirrorMat);
-    mirrorMesh.position.set(0, 0.0094, spec.chord * 0.24);
+    mirrorMesh.position.set(0, 0.0104, spec.chord * 0.25);
     mirrorMesh.castShadow = true;
     mirrorMesh.receiveShadow = true;
     shoulder.add(mirrorMesh);
   }
 
-  // Row of 5 strictly shingled lesser/median covert feather blades (top tier — lush overlap, zero interpenetration!)
+  // Row of 5 plush volumetric shingled lesser/median covert feather blades (wide overlapping vanes, zero gaps!)
   const covertBlades: THREE.Mesh[] = [];
   const covertFoldYaws: number[] = [];
   const covertFlyYaws: number[] = [];
   const covertBasePitches: number[] = [];
   const shoulderCovertBladeGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
-    spec.chord * 0.86,
-    spec.span1 * 0.58,
-    0.0017,
-    0.002,
-    0.0012,
+    spec.chord * 0.9,
+    spec.span1 * 0.72,
+    0.0036,
+    0.0022,
+    0.0014,
+    0.0015,
   );
   for (const b of layout.coverts) {
     const cov = new THREE.Mesh(shoulderCovertBladeGeo, covertMat);
@@ -2106,7 +2230,7 @@ function buildSculptedFlappingWing(
     covertBasePitches.push(b.pitchX);
   }
 
-  // 2) Forearm bone (Radius/Ulna): slim leading cuff seated cleanly between coverts & secondaries + 6 secondary blades
+  // 2) Forearm bone (Radius/Ulna): continuously tapered covert cuff overlapping the elbow + 6 secondary blades
   const forearm = new THREE.Group();
   forearm.rotation.order = 'XYZ';
   forearm.position.set(side * spec.span1, -0.0004, -0.0006);
@@ -2115,13 +2239,13 @@ function buildSculptedFlappingWing(
   const forearmCuffGeo = createWingAirfoilCovertGeometry(
     ctx,
     side,
-    spec.span2 * 1.18,
-    spec.chord * 0.64,
-    0.005,
-    -side * 0.008,
+    spec.span2 * 1.54,
+    spec.chord * 0.76,
+    0.0094,
+    -side * 0.022,
   );
   const forearmCuff = new THREE.Mesh(forearmCuffGeo, covertMat);
-  forearmCuff.position.set(0, 0.0032, spec.chord * 0.14);
+  forearmCuff.position.set(0, 0.0038, spec.chord * 0.12);
   forearmCuff.castShadow = true;
   forearmCuff.receiveShadow = true;
   forearm.add(forearmCuff);
@@ -2130,13 +2254,13 @@ function buildSculptedFlappingWing(
     const mirror2Geo = createWingAirfoilCovertGeometry(
       ctx,
       side,
-      spec.span2 * 0.98,
-      spec.chord * 0.28,
-      0.0042,
-      -side * 0.004,
+      spec.span2 * 1.06,
+      spec.chord * 0.32,
+      0.0068,
+      -side * 0.008,
     );
     const mirror2 = new THREE.Mesh(mirror2Geo, whiteMirrorMat);
-    mirror2.position.set(0, 0.0052, spec.chord * 0.22);
+    mirror2.position.set(0, 0.0068, spec.chord * 0.23);
     mirror2.castShadow = true;
     mirror2.receiveShadow = true;
     forearm.add(mirror2);
@@ -2148,11 +2272,12 @@ function buildSculptedFlappingWing(
   const secondaryBasePitches: number[] = [];
   const secondaryBladeGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
-    spec.chord * 1.28,
-    spec.span2 * 0.6,
-    0.0017,
+    spec.chord * 1.32,
+    spec.span2 * 0.72,
+    0.0034,
     0.0022,
-    0.0015,
+    0.0016,
+    0.0014,
   );
   for (const b of layout.secondaries) {
     const sec = new THREE.Mesh(secondaryBladeGeo, secondaryMat);
@@ -2171,11 +2296,25 @@ function buildSculptedFlappingWing(
     secondaryBasePitches.push(b.pitchX);
   }
 
-  // 3) Hand / wrist bone: 7 strictly shingled slotted 3D primary flight feathers (lower tier — zero z-fighting!)
+  // 3) Hand / wrist bone: sleek tapered carpal wrist cuff overlapping the forearm + 7 overlapping 3D primaries
   const hand = new THREE.Group();
   hand.rotation.order = 'XYZ';
   hand.position.set(side * spec.span2, -0.0005, 0.0014);
   forearm.add(hand);
+
+  const wristCuffGeo = createWingAirfoilCovertGeometry(
+    ctx,
+    side,
+    spec.span2 * 0.62,
+    spec.chord * 0.5,
+    0.0062,
+    -side * 0.014,
+  );
+  const wristCuff = new THREE.Mesh(wristCuffGeo, secondaryMat);
+  wristCuff.position.set(0, 0.0014, spec.chord * 0.07);
+  wristCuff.castShadow = true;
+  wristCuff.receiveShadow = true;
+  hand.add(wristCuff);
 
   const primaryBlades: THREE.Mesh[] = [];
   const primaryFoldYaws: number[] = [];
@@ -2184,10 +2323,11 @@ function buildSculptedFlappingWing(
   const primaryBladeGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
     spec.chord * 1.48,
-    spec.span2 * 0.46,
-    0.0015,
+    spec.span2 * 0.56,
+    0.003,
     0.002,
-    0.0014,
+    0.0015,
+    0.0012,
   );
 
   for (const b of layout.primaries) {
@@ -2207,14 +2347,15 @@ function buildSculptedFlappingWing(
     primaryBasePitches.push(b.pitchX);
   }
 
-  // Sculpted leading-edge alula (bastard wing / thumb feather) cleanly elevated above wrist primaries
+  // Sculpted volumetric leading-edge alula (bastard wing / thumb feather) cleanly elevated above wrist primaries
   const alulaGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
-    spec.chord * 0.36,
-    spec.span2 * 0.18,
-    0.0015,
-    0.0014,
-    0.0008,
+    spec.chord * 0.38,
+    spec.span2 * 0.21,
+    0.003,
+    0.0016,
+    0.0009,
+    0.0009,
   );
   const alulaMesh = new THREE.Mesh(alulaGeo, covertMat);
   alulaMesh.position.set(layout.alula.posX, layout.alula.posY, layout.alula.posZ);
@@ -2251,6 +2392,7 @@ function buildSculptedFlappingWing(
     foldPitchX: spec.foldPitchX,
     foldTuckY: spec.foldTuckY,
     foldDropZ: spec.foldDropZ,
+    restShoulderPos: new THREE.Vector3(),
   };
 }
 
@@ -2355,17 +2497,18 @@ function addRecessedAnatomicalEyes(
     }),
   );
 
-  // Genuine glossy clearcoat wet cornea dome catching real scene lamp & window highlights
+  // Genuine glossy clearcoat wet cornea dome catching real scene lamp & winter window highlights
   const corneaMat = ctx.trackMat(
     new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
-      roughness: 0.012,
+      roughness: 0.01,
       metalness: 0.0,
+      ior: 1.48,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.012,
+      clearcoatRoughness: 0.01,
       transparent: true,
-      opacity: 0.18,
-      envMapIntensity: 2.6,
+      opacity: 0.24,
+      envMapIntensity: 3.1,
       depthWrite: false,
     }),
   );
@@ -2703,9 +2846,24 @@ function addHookedParrotBeak(
   yCenter: number,
   scale: number,
 ): { upperBeakPivot: THREE.Group; lowerJawPivot: THREE.Group; tongueMesh: THREE.Mesh } {
-  const cere = new THREE.Mesh(ctx.trackGeo(new THREE.SphereGeometry(0.011 * scale, 16, 12)), cereMat);
-  cere.scale.set(1.24, 0.64, 0.82);
-  cere.position.set(0, yCenter + 0.0098 * scale, zFront - 0.0005 * scale);
+  // Sculpted bilobed parrot cere cushion (subtle central groove between left/right opercula — iconic from front view)
+  const cereGeo = ctx.trackGeo(new THREE.SphereGeometry(0.0112 * scale, 18, 12));
+  const cerePos = cereGeo.attributes.position;
+  for (let i = 0; i < cerePos.count; i++) {
+    let cx = cerePos.getX(i) * 1.24;
+    let cy = cerePos.getY(i) * 0.66;
+    let cz = cerePos.getZ(i) * 0.84;
+    const centerDip = Math.exp(-Math.pow(cx / (0.0045 * scale), 2));
+    if (cz > 0) {
+      cz -= centerDip * 0.0014 * scale;
+      cy -= centerDip * 0.0009 * scale;
+    }
+    cerePos.setXYZ(i, cx, cy, cz);
+  }
+  cerePos.needsUpdate = true;
+  cereGeo.computeVertexNormals();
+  const cere = new THREE.Mesh(cereGeo, cereMat);
+  cere.position.set(0, yCenter + 0.0098 * scale, zFront - 0.0004 * scale);
   headPivot.add(cere);
 
   const narisGeo = ctx.trackGeo(new THREE.SphereGeometry(0.0021 * scale, 8, 6));
@@ -2730,7 +2888,7 @@ function addHookedParrotBeak(
   upperBeakPivot.position.set(0, yCenter + 0.0062 * scale, zFront - 0.002 * scale);
   headPivot.add(upperBeakPivot);
 
-  // Sculpted hooked upper rhinotheca with sharp tapered tip & arched dorsal culmen ridge
+  // Sculpted hooked upper rhinotheca with sharp tapered tip & crisp arched dorsal culmen ridge
   const upperCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0, 0),
     new THREE.Vector3(0, -0.0018 * scale, 0.0148 * scale),
@@ -2749,8 +2907,9 @@ function addHookedParrotBeak(
     const offset = vPt.sub(centerPt);
     const taperX = Math.max(0.05, Math.pow(1 - t, 0.78) * 0.94);
     const taperY = Math.max(0.05, Math.pow(1 - t, 0.68) * 1.12);
-    // Slightly flatten ventral palate so lower mandible tucks cleanly inside!
-    const palateFlat = offset.y < 0 ? 0.68 : 1.0;
+    // Crisp dorsal culmen ridge along the top midline + flattened ventral palate for snug lower mandible fit
+    const dorsalKeel = offset.y > 0 ? Math.exp(-Math.pow(offset.x / (0.0038 * scale), 2)) * 0.14 : 0;
+    const palateFlat = offset.y < 0 ? 0.66 : 1.0 + dorsalKeel;
     offset.x *= taperX;
     offset.y *= taperY * palateFlat;
     offset.z *= taperY;
@@ -2876,13 +3035,13 @@ function addOralCavityGape(
 }
 
 /**
- * Adds sculpted 3D feathered cheek muffs & soft lore bridge cushions framing the beak base
- * toward the recessed eye sockets; returned as a `THREE.Group` so singing & happy cooing
- * subtly flare the cheek feathers in sync with the vocal ruff!
+ * Adds textured, sculpted 3D feathered cheek muffs, soft lore bridge cushions, and a subtle
+ * beak-root brow feather frame so the front face blends organically with zero solid-color sphere seams!
  */
 function addFacialLoreAndCheekMuffs(
   ctx: BirdPlumageFactoryContext,
   headPivot: THREE.Group,
+  headTex: TexturePair,
   faceHex: number,
   yBase: number,
   zBase: number,
@@ -2895,31 +3054,55 @@ function addFacialLoreAndCheekMuffs(
 
   const faceMat = ctx.trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: faceHex,
-      roughness: 0.72,
+      map: headTex.map,
+      normalMap: headTex.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: headTex.roughnessMap ?? null,
+      color: new THREE.Color(faceHex).lerp(new THREE.Color(0xffffff), 0.72),
+      roughness: headTex.roughnessMap ? 0.96 : 0.72,
       metalness: 0.01,
-      sheen: 0.9,
-      sheenRoughness: 0.38,
+      sheen: 0.92,
+      sheenRoughness: 0.36,
       sheenColor: new THREE.Color(faceHex),
     }),
   );
 
-  const cheekGeo = ctx.trackGeo(new THREE.SphereGeometry(0.0102 * scale, 14, 10));
-  cheekGeo.scale(0.8, 0.68, 1.02);
-  const loreGeo = ctx.trackGeo(new THREE.SphereGeometry(0.0068 * scale, 10, 8));
-  loreGeo.scale(0.82, 0.66, 1.1);
+  // Soft contoured teardrop malar cheek cushion blending smoothly along the jaw/cheek line
+  const cheekGeo = ensureUv2(ctx.trackGeo(new THREE.SphereGeometry(0.0112 * scale, 16, 12)));
+  const cPos = cheekGeo.attributes.position;
+  for (let i = 0; i < cPos.count; i++) {
+    const px = cPos.getX(i);
+    const py = cPos.getY(i);
+    const pz = cPos.getZ(i);
+    const backSweep = pz < 0 ? 1.18 : 0.88;
+    cPos.setXYZ(i, px * 0.78, py * 0.66, pz * 1.14 * backSweep);
+  }
+  cPos.needsUpdate = true;
+  cheekGeo.computeVertexNormals();
+
+  const loreGeo = ensureUv2(ctx.trackGeo(new THREE.SphereGeometry(0.0072 * scale, 12, 8)));
+  loreGeo.scale(0.84, 0.64, 1.16);
+
+  // Subtle beak-root forehead/culmen feather bridge framing the upper beak base naturally
+  const bridgeGeo = ensureUv2(ctx.trackGeo(new THREE.SphereGeometry(0.0074 * scale, 12, 8)));
+  bridgeGeo.scale(1.18, 0.52, 0.85);
+  const bridge = new THREE.Mesh(bridgeGeo, faceMat);
+  bridge.position.set(0, 0.0095 * scale, 0.0052 * scale);
+  bridge.rotation.x = 0.24;
+  bridge.receiveShadow = true;
+  cheekMuffs.add(bridge);
 
   for (const sx of [-1, 1] as const) {
     const muff = new THREE.Mesh(cheekGeo, faceMat);
-    muff.position.set(sx * (spreadX * 0.76), -0.0042 * scale, -0.001 * scale);
-    muff.rotation.y = sx * 0.42;
-    muff.rotation.x = 0.12;
+    muff.position.set(sx * (spreadX * 0.78), -0.0046 * scale, -0.0014 * scale);
+    muff.rotation.y = sx * 0.48;
+    muff.rotation.x = 0.14;
     muff.receiveShadow = true;
     cheekMuffs.add(muff);
 
     const lore = new THREE.Mesh(loreGeo, faceMat);
-    lore.position.set(sx * (spreadX * 0.56), 0.0038 * scale, 0.0035 * scale);
-    lore.rotation.y = sx * 0.34;
+    lore.position.set(sx * (spreadX * 0.54), 0.0034 * scale, 0.0038 * scale);
+    lore.rotation.y = sx * 0.36;
     lore.receiveShadow = true;
     cheekMuffs.add(lore);
   }
@@ -2927,13 +3110,15 @@ function addFacialLoreAndCheekMuffs(
 }
 
 /**
- * Adds delicate layered 3D scapular shoulder plumes draping naturally over the dorsal torso-wing
- * seam so the folded wing shoulder blends organically into the back plumage.
+ * Adds delicate layered volumetric 3D scapular shoulder plumes draping naturally over the dorsal
+ * torso-wing seam + soft lateral breast-side flank plumes overlapping the lower front wing edge
+ * so the folded wing shoulder reads plush and completely seamless from front and side views.
  */
 function addSculptedScapularShoulderPlumes(
   ctx: BirdPlumageFactoryContext,
   bodyPivot: THREE.Group,
   plumageMat: THREE.Material,
+  flankMat: THREE.Material,
   shoulderX: number,
   shoulderY: number,
   shoulderZ: number,
@@ -2941,35 +3126,64 @@ function addSculptedScapularShoulderPlumes(
 ): void {
   const bladeGeo = createSculpted3DFeatherBladeGeometry(
     ctx,
-    0.042 * scale,
-    0.016 * scale,
-    0.0018 * scale,
-    0.0045 * scale,
+    0.044 * scale,
+    0.0175 * scale,
+    0.0032 * scale,
+    0.0048 * scale,
     0.003 * scale,
+    0.0012 * scale,
+  );
+  const flankGeo = createSculpted3DFeatherBladeGeometry(
+    ctx,
+    0.046 * scale,
+    0.0185 * scale,
+    0.003 * scale,
+    0.0044 * scale,
+    0.0024 * scale,
+    0.0014 * scale,
   );
   for (const sx of [-1, 1] as const) {
+    // 3 dorsal scapular plumes draping cleanly over the upper wing shoulder
     for (let i = 0; i < 3; i++) {
       const plume = new THREE.Mesh(bladeGeo, plumageMat);
       plume.position.set(
-        sx * (shoulderX - 0.005 * scale + i * 0.0015 * scale),
-        shoulderY + 0.014 * scale - i * 0.0045 * scale,
-        shoulderZ + 0.004 * scale - i * 0.006 * scale,
+        sx * (shoulderX - 0.004 * scale + i * 0.0018 * scale),
+        shoulderY + 0.015 * scale - i * 0.0048 * scale,
+        shoulderZ + 0.003 * scale - i * 0.0062 * scale,
       );
       plume.rotation.order = 'YXZ';
       plume.rotation.x = -0.34 - i * 0.08;
-      plume.rotation.y = sx * (0.22 + i * 0.07);
-      plume.rotation.z = -sx * (0.64 - i * 0.08);
-      plume.scale.set(1 - i * 0.08, 1, 0.92 + i * 0.1);
+      plume.rotation.y = sx * (0.2 + i * 0.07);
+      plume.rotation.z = -sx * (0.62 - i * 0.08);
+      plume.scale.set(1 - i * 0.07, 1, 0.94 + i * 0.1);
       plume.castShadow = true;
       plume.receiveShadow = true;
       bodyPivot.add(plume);
+    }
+
+    // 2 soft lateral breast-flank contour plumes gently tucking beside the front lower wing bow
+    for (let j = 0; j < 2; j++) {
+      const flank = new THREE.Mesh(flankGeo, flankMat);
+      flank.position.set(
+        sx * (shoulderX - 0.0055 * scale + j * 0.0024 * scale),
+        shoulderY - 0.012 * scale - j * 0.013 * scale,
+        shoulderZ + 0.02 * scale - j * 0.007 * scale,
+      );
+      flank.rotation.order = 'YXZ';
+      flank.rotation.x = -0.44 - j * 0.1;
+      flank.rotation.y = sx * (0.28 + j * 0.06);
+      flank.rotation.z = -sx * (0.78 - j * 0.05);
+      flank.scale.set(0.92 - j * 0.08, 1, 0.95 + j * 0.08);
+      flank.castShadow = true;
+      flank.receiveShadow = true;
+      bodyPivot.add(flank);
     }
   }
 }
 
 /**
- * Adds a soft feathered throat/chin ruff cushion beneath the lower mandible that pulses subtly
- * in sync with vocal chirps, trills, and contented purring.
+ * Adds a sculpted tapered chin/throat feather ruff cushion beneath the lower mandible
+ * that blends smoothly into the fuzzy neck & pulses subtly in sync with vocal chirps and trills.
  */
 function addVocalThroatRuff(
   ctx: BirdPlumageFactoryContext,
@@ -2979,11 +3193,18 @@ function addVocalThroatRuff(
   z: number,
   scale = 1.0,
 ): THREE.Mesh {
-  const ruffGeo = ensureUv2(ctx.trackGeo(new THREE.SphereGeometry(0.0165 * scale, 16, 12)));
-  ruffGeo.scale(1.12, 0.72, 0.92);
+  const ruffPts = [
+    new THREE.Vector2(0.0, -0.0155 * scale),
+    new THREE.Vector2(0.0125 * scale, -0.011 * scale),
+    new THREE.Vector2(0.0182 * scale, -0.001 * scale),
+    new THREE.Vector2(0.0145 * scale, 0.0085 * scale),
+    new THREE.Vector2(0.0, 0.013 * scale),
+  ];
+  const ruffGeo = ensureUv2(ctx.trackGeo(new THREE.LatheGeometry(ruffPts, 20, Math.PI / 2)));
+  ruffGeo.scale(1.08, 0.9, 0.96);
   const throatRuff = new THREE.Mesh(ruffGeo, mat);
   throatRuff.position.set(0, y, z);
-  throatRuff.rotation.x = 0.25;
+  throatRuff.rotation.x = 0.24;
   throatRuff.castShadow = true;
   throatRuff.receiveShadow = true;
   headPivot.add(throatRuff);
@@ -3087,7 +3308,8 @@ export function buildRealisticRobin(ctx: BirdPlumageFactoryContext): SculptedBir
   const primaryMat = createSatinPlumageMaterial(ctx, primaryTex, 0xb8a086, 0.66, 'robin', 'primary');
 
   const eyelidMat = ctx.trackMat(new THREE.MeshStandardMaterial({ color: 0xd96628, roughness: 0.76 }));
-  const eyeRingMat = ctx.trackMat(new THREE.MeshStandardMaterial({ color: 0xc26e3c, roughness: 0.78 }));
+  // Iconic delicate pale buff-cream periorbital feather ring framing the European Robin's expressive dark eye
+  const eyeRingMat = ctx.trackMat(new THREE.MeshStandardMaterial({ color: 0xe6cdb2, roughness: 0.76 }));
   const beakMat = ctx.trackMat(
     new THREE.MeshPhysicalMaterial({
       map: beakTex.map,
@@ -3156,31 +3378,30 @@ export function buildRealisticRobin(ctx: BirdPlumageFactoryContext): SculptedBir
   const fluffGroup = new THREE.Group();
   neckPivot.add(fluffGroup);
   const neckMat = createSatinPlumageMaterial(ctx, headTex, 0xe8c7a2, 0.72, 'robin', 'body');
-  const neckGeo = ensureUv2(ctx.trackGeo(new THREE.SphereGeometry(0.045, 24, 18)));
-  neckGeo.scale(0.88, 0.88, 1.02);
-  const neckShell = new THREE.Mesh(neckGeo, neckMat);
-  neckShell.position.set(0, 0.006, 0.002);
-  neckShell.castShadow = true;
-  neckShell.receiveShadow = true;
+  const neckGeo = createSculptedAvianNeckGeometry(ctx, 0.041, 0.88, 0.9, 0.98);
+  const neckShell = createSleekRimDownMesh(ctx, neckGeo, headTex, furCfg, 0.4, furUniforms, 3);
+  neckShell.position.set(0, 0.008, -0.001);
   fluffGroup.add(neckShell);
 
-  // Seamless sleek 3-bone flapping wings seated cleanly outside the upper torso flank contour (zero torso clipping!)
+  // Seamless volumetric 3-bone flapping wings seated cleanly outside the sculpted flank pocket (zero torso clipping!)
   const wingSpec = {
-    span1: 0.042,
-    span2: 0.04,
-    chord: 0.053,
-    foldPitchX: 0.74,
-    foldTuckY: 0.17,
-    foldDropZ: 1.44,
+    span1: 0.043,
+    span2: 0.041,
+    chord: 0.055,
+    foldPitchX: 0.76,
+    foldTuckY: 0.26,
+    foldDropZ: 1.48,
   };
   const leftWing = buildSculptedFlappingWing(ctx, -1, covertMat, secondaryMat, primaryMat, null, wingSpec);
-  leftWing.shoulder.position.set(-0.045, 0.032, 0.004);
+  leftWing.shoulder.position.set(-0.0532, 0.03, 0.0);
+  leftWing.restShoulderPos.copy(leftWing.shoulder.position);
   bodyPivot.add(leftWing.shoulder);
 
   const rightWing = buildSculptedFlappingWing(ctx, 1, covertMat, secondaryMat, primaryMat, null, wingSpec);
-  rightWing.shoulder.position.set(0.045, 0.032, 0.004);
+  rightWing.shoulder.position.set(0.0532, 0.03, 0.0);
+  rightWing.restShoulderPos.copy(rightWing.shoulder.position);
   bodyPivot.add(rightWing.shoulder);
-  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.045, 0.034, 0.004, 0.94);
+  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, bodyMat, 0.0512, 0.033, 0.002, 0.96);
 
   const tailRestRotX = 0.24;
   const { tailPivot, tailFeathers, tailBaseYaws } = buildSculptedFannedTail(
@@ -3188,7 +3409,7 @@ export function buildRealisticRobin(ctx: BirdPlumageFactoryContext): SculptedBir
     primaryMat,
     covertMat,
     0.132,
-    0.018,
+    0.0185,
     0.16,
   );
   tailPivot.rotation.order = 'YXZ';
@@ -3202,14 +3423,14 @@ export function buildRealisticRobin(ctx: BirdPlumageFactoryContext): SculptedBir
   headPivot.position.set(0, 0.024, 0.012);
   neckPivot.add(headPivot);
 
-  const eyeX = 0.0282;
-  const eyeY = 0.0085;
-  const eyeZ = 0.027;
+  const eyeX = 0.0278;
+  const eyeY = 0.0086;
+  const eyeZ = 0.0276;
   const headGeo = createSculptedAvianHeadGeometry(ctx, 0.046, 0.95, 0.94, 1.08, eyeX, eyeY, eyeZ, 0.01);
   const headShell = createSleekRimDownMesh(ctx, headGeo, headTex, furCfg, 0.72, furUniforms, 5);
   headPivot.add(headShell);
-  const cheekMuffs = addFacialLoreAndCheekMuffs(ctx, headPivot, 0xe76922, -0.004, 0.028, 0.018, 0.92);
-  const throatRuff = addVocalThroatRuff(ctx, headPivot, neckMat, -0.023, 0.012, 0.98);
+  const cheekMuffs = addFacialLoreAndCheekMuffs(ctx, headPivot, headTex, 0xe76922, -0.004, 0.028, 0.018, 0.92);
+  const throatRuff = addVocalThroatRuff(ctx, headPivot, neckMat, -0.0195, 0.012, 0.84);
   addOralCavityGape(ctx, headPivot, 0.0, 0.037, 0.84);
 
   // Refined two-part sculpted songbird beak with cranial-kinesis upper hinge, recessed nostrils & inner tongue!
@@ -3232,7 +3453,9 @@ export function buildRealisticRobin(ctx: BirdPlumageFactoryContext): SculptedBir
     upperBeakCurve.getPointAt(t, cTmp);
     vTmp.fromBufferAttribute(ubPos, i).sub(cTmp);
     const k = Math.max(0.05, Math.pow(1 - t, 0.88));
-    const flatBottom = vTmp.y < 0 ? 0.56 : 0.82;
+    // Crisp songbird dorsal culmen ridge & clean cutting tomium edge visible from front view
+    const culmenKeel = vTmp.y > 0 ? Math.exp(-Math.pow(vTmp.x / 0.0028, 2)) * 0.16 : 0;
+    const flatBottom = vTmp.y < 0 ? 0.54 : 0.84 + culmenKeel;
     ubPos.setXYZ(i, cTmp.x + vTmp.x * k, cTmp.y + vTmp.y * k * flatBottom, cTmp.z + vTmp.z * k);
   }
   ubPos.needsUpdate = true;
@@ -3297,8 +3520,8 @@ export function buildRealisticRobin(ctx: BirdPlumageFactoryContext): SculptedBir
     eyeX,
     eyeY,
     eyeZ,
-    0.0084,
-    1.08,
+    0.0086,
+    0.94,
   );
 
   return {
@@ -3452,28 +3675,27 @@ export function buildRealisticBudgie(ctx: BirdPlumageFactoryContext): SculptedBi
   const fluffGroup = new THREE.Group();
   neckPivot.add(fluffGroup);
   const neckMat = createSatinPlumageMaterial(ctx, headTex, 0xf6f2e2, 0.7, 'budgie', 'body');
-  const neckGeo = ensureUv2(ctx.trackGeo(new THREE.SphereGeometry(0.037, 22, 16)));
-  neckGeo.scale(0.9, 0.9, 0.95);
-  const neckShell = new THREE.Mesh(neckGeo, neckMat);
-  neckShell.position.set(0, 0.005, 0.002);
-  neckShell.castShadow = true;
-  neckShell.receiveShadow = true;
+  const neckGeo = createSculptedAvianNeckGeometry(ctx, 0.0345, 0.89, 0.92, 0.94);
+  const neckShell = createSleekRimDownMesh(ctx, neckGeo, headTex, furCfg, 0.4, furUniforms, 3);
+  neckShell.position.set(0, 0.007, -0.001);
   fluffGroup.add(neckShell);
 
   const wingSpec = {
-    span1: 0.042,
-    span2: 0.041,
-    chord: 0.053,
-    foldPitchX: 0.44,
-    foldTuckY: 0.16,
-    foldDropZ: 1.44,
+    span1: 0.043,
+    span2: 0.042,
+    chord: 0.055,
+    foldPitchX: 0.46,
+    foldTuckY: 0.24,
+    foldDropZ: 1.48,
   };
   const leftWing = buildSculptedFlappingWing(ctx, -1, covertMat, secondaryMat, primaryMat, null, wingSpec);
-  leftWing.shoulder.position.set(-0.041, 0.043, 0.002);
+  leftWing.shoulder.position.set(-0.0468, 0.042, -0.002);
+  leftWing.restShoulderPos.copy(leftWing.shoulder.position);
   bodyPivot.add(leftWing.shoulder);
 
   const rightWing = buildSculptedFlappingWing(ctx, 1, covertMat, secondaryMat, primaryMat, null, wingSpec);
-  rightWing.shoulder.position.set(0.041, 0.043, 0.002);
+  rightWing.shoulder.position.set(0.0468, 0.042, -0.002);
+  rightWing.restShoulderPos.copy(rightWing.shoulder.position);
   bodyPivot.add(rightWing.shoulder);
 
   const tailRestRotX = -0.94;
@@ -3482,14 +3704,14 @@ export function buildRealisticBudgie(ctx: BirdPlumageFactoryContext): SculptedBi
     primaryMat,
     bodyMat,
     0.215,
-    0.016,
+    0.0165,
     0.1,
   );
   tailPivot.rotation.order = 'YXZ';
   tailPivot.position.set(0, -0.068, -0.042);
   tailPivot.rotation.x = tailRestRotX;
   bodyPivot.add(tailPivot);
-  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.041, 0.044, 0.002, 0.9);
+  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, bodyMat, 0.0448, 0.043, 0.0, 0.92);
   addSculptedRumpAndVentBridge(ctx, bodyPivot, bodyMat, bodyMat, -0.062, -0.042, -0.58, 0.88);
 
   const headPivot = new THREE.Group();
@@ -3497,14 +3719,14 @@ export function buildRealisticBudgie(ctx: BirdPlumageFactoryContext): SculptedBi
   headPivot.position.set(0, 0.027, 0.006);
   neckPivot.add(headPivot);
 
-  const eyeX = 0.0274;
+  const eyeX = 0.027;
   const eyeY = 0.0095;
-  const eyeZ = 0.0225;
+  const eyeZ = 0.0232;
   const headGeo = createSculptedAvianHeadGeometry(ctx, 0.042, 0.94, 0.99, 1.06, eyeX, eyeY, eyeZ, 0.012);
   const headShell = createSleekRimDownMesh(ctx, headGeo, headTex, furCfg, 0.72, furUniforms, 5);
   headPivot.add(headShell);
-  const cheekMuffs = addFacialLoreAndCheekMuffs(ctx, headPivot, 0xf5efdc, -0.004, 0.024, 0.017, 0.88);
-  const throatRuff = addVocalThroatRuff(ctx, headPivot, neckMat, -0.021, 0.01, 0.92);
+  const cheekMuffs = addFacialLoreAndCheekMuffs(ctx, headPivot, headTex, 0xf5efdc, -0.004, 0.024, 0.017, 0.88);
+  const throatRuff = addVocalThroatRuff(ctx, headPivot, neckMat, -0.0185, 0.01, 0.82);
 
   const { upperBeakPivot, lowerJawPivot, tongueMesh } = addHookedParrotBeak(
     ctx,
@@ -3530,8 +3752,8 @@ export function buildRealisticBudgie(ctx: BirdPlumageFactoryContext): SculptedBi
     eyeX,
     eyeY,
     eyeZ,
-    0.0078,
-    1.12,
+    0.008,
+    0.98,
   );
 
   return {
@@ -3698,21 +3920,18 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
   const fluffGroup = new THREE.Group();
   neckPivot.add(fluffGroup);
   const neckMat = createSatinPlumageMaterial(ctx, headTex, 0xdce0e8, 0.7, 'cockatiel', 'body');
-  const neckGeo = ensureUv2(ctx.trackGeo(new THREE.SphereGeometry(0.039, 22, 16)));
-  neckGeo.scale(0.88, 0.92, 0.95);
-  const neckShell = new THREE.Mesh(neckGeo, neckMat);
-  neckShell.position.set(0, 0.007, 0.002);
-  neckShell.castShadow = true;
-  neckShell.receiveShadow = true;
+  const neckGeo = createSculptedAvianNeckGeometry(ctx, 0.0365, 0.88, 0.93, 0.94);
+  const neckShell = createSleekRimDownMesh(ctx, neckGeo, headTex, furCfg, 0.4, furUniforms, 3);
+  neckShell.position.set(0, 0.008, -0.001);
   fluffGroup.add(neckShell);
 
   const wingSpec = {
-    span1: 0.045,
-    span2: 0.044,
-    chord: 0.057,
-    foldPitchX: 0.42,
-    foldTuckY: 0.16,
-    foldDropZ: 1.44,
+    span1: 0.046,
+    span2: 0.045,
+    chord: 0.059,
+    foldPitchX: 0.44,
+    foldTuckY: 0.24,
+    foldDropZ: 1.48,
   };
   const leftWing = buildSculptedFlappingWing(
     ctx,
@@ -3723,7 +3942,8 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
     whiteMirrorMat,
     wingSpec,
   );
-  leftWing.shoulder.position.set(-0.044, 0.048, 0.002);
+  leftWing.shoulder.position.set(-0.0502, 0.047, -0.002);
+  leftWing.restShoulderPos.copy(leftWing.shoulder.position);
   bodyPivot.add(leftWing.shoulder);
 
   const rightWing = buildSculptedFlappingWing(
@@ -3735,7 +3955,8 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
     whiteMirrorMat,
     wingSpec,
   );
-  rightWing.shoulder.position.set(0.044, 0.048, 0.002);
+  rightWing.shoulder.position.set(0.0502, 0.047, -0.002);
+  rightWing.restShoulderPos.copy(rightWing.shoulder.position);
   bodyPivot.add(rightWing.shoulder);
 
   const tailRestRotX = -0.9;
@@ -3744,14 +3965,14 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
     primaryMat,
     covertMat,
     0.242,
-    0.017,
+    0.0175,
     0.095,
   );
   tailPivot.rotation.order = 'YXZ';
   tailPivot.position.set(0, -0.078, -0.044);
   tailPivot.rotation.x = tailRestRotX;
   bodyPivot.add(tailPivot);
-  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, 0.044, 0.05, 0.002, 0.95);
+  addSculptedScapularShoulderPlumes(ctx, bodyPivot, covertMat, bodyMat, 0.0482, 0.049, 0.0, 0.96);
   addSculptedRumpAndVentBridge(ctx, bodyPivot, covertMat, bodyMat, -0.072, -0.044, -0.56, 0.95);
 
   const headPivot = new THREE.Group();
@@ -3759,14 +3980,14 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
   headPivot.position.set(0, 0.029, 0.006);
   neckPivot.add(headPivot);
 
-  const eyeX = 0.0282;
-  const eyeY = 0.0095;
-  const eyeZ = 0.0215;
+  const eyeX = 0.0278;
+  const eyeY = 0.0096;
+  const eyeZ = 0.0224;
   const headGeo = createSculptedAvianHeadGeometry(ctx, 0.043, 0.93, 1.0, 1.06, eyeX, eyeY, eyeZ, 0.011);
   const headShell = createSleekRimDownMesh(ctx, headGeo, headTex, furCfg, 0.72, furUniforms, 5);
   headPivot.add(headShell);
-  const cheekMuffs = addFacialLoreAndCheekMuffs(ctx, headPivot, 0xf4de72, -0.004, 0.024, 0.018, 0.92);
-  const throatRuff = addVocalThroatRuff(ctx, headPivot, neckMat, -0.022, 0.011, 0.96);
+  const cheekMuffs = addFacialLoreAndCheekMuffs(ctx, headPivot, headTex, 0xf4de72, -0.004, 0.024, 0.018, 0.92);
+  const throatRuff = addVocalThroatRuff(ctx, headPivot, neckMat, -0.0195, 0.011, 0.84);
 
   // Gracefully arched 6-plume Cockatiel crest (golden base -> silvery-grey delicately recurved tips)
   const crestPivot = new THREE.Group();
@@ -3776,21 +3997,22 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
   const crestFeathers: THREE.Mesh[] = [];
   const crestBasePitches: number[] = [];
   const plumeSpecs = [
-    { xOff: 0, zOff: 0.012, len: 0.102, w: 0.0084, pitch: 1.28, yaw: 0, arch: 0.24, tipCurl: -0.18 },
-    { xOff: -0.0038, zOff: 0.007, len: 0.118, w: 0.0092, pitch: 1.12, yaw: 0.07, arch: 0.26, tipCurl: -0.2 },
-    { xOff: 0.0038, zOff: 0.007, len: 0.114, w: 0.0092, pitch: 1.1, yaw: -0.07, arch: 0.26, tipCurl: -0.19 },
-    { xOff: 0, zOff: 0.0, len: 0.104, w: 0.0086, pitch: 0.94, yaw: 0, arch: 0.22, tipCurl: -0.16 },
-    { xOff: -0.0046, zOff: -0.006, len: 0.086, w: 0.008, pitch: 0.78, yaw: 0.1, arch: 0.18, tipCurl: -0.13 },
-    { xOff: 0.0046, zOff: -0.006, len: 0.084, w: 0.008, pitch: 0.76, yaw: -0.1, arch: 0.18, tipCurl: -0.13 },
+    { xOff: 0, zOff: 0.012, len: 0.102, w: 0.0088, pitch: 1.28, yaw: 0, arch: 0.24, tipCurl: -0.18 },
+    { xOff: -0.0038, zOff: 0.007, len: 0.118, w: 0.0096, pitch: 1.12, yaw: 0.07, arch: 0.26, tipCurl: -0.2 },
+    { xOff: 0.0038, zOff: 0.007, len: 0.114, w: 0.0096, pitch: 1.1, yaw: -0.07, arch: 0.26, tipCurl: -0.19 },
+    { xOff: 0, zOff: 0.0, len: 0.104, w: 0.009, pitch: 0.94, yaw: 0, arch: 0.22, tipCurl: -0.16 },
+    { xOff: -0.0046, zOff: -0.006, len: 0.086, w: 0.0084, pitch: 0.78, yaw: 0.1, arch: 0.18, tipCurl: -0.13 },
+    { xOff: 0.0046, zOff: -0.006, len: 0.084, w: 0.0084, pitch: 0.76, yaw: -0.1, arch: 0.18, tipCurl: -0.13 },
   ];
   for (const pl of plumeSpecs) {
     const pGeo = createSculpted3DFeatherBladeGeometry(
       ctx,
       pl.len,
       pl.w,
-      0.0017,
+      0.0026,
       pl.len * pl.arch,
       pl.len * pl.tipCurl,
+      0.0008,
     );
     const plume = new THREE.Mesh(pGeo, crestPlumeMat);
     plume.position.set(pl.xOff, 0, pl.zOff);
@@ -3827,8 +4049,8 @@ export function buildRealisticCockatiel(ctx: BirdPlumageFactoryContext): Sculpte
     eyeX,
     eyeY,
     eyeZ,
-    0.0082,
-    1.12,
+    0.0084,
+    0.98,
   );
 
   return {

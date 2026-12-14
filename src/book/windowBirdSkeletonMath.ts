@@ -608,27 +608,29 @@ export function computeWingFeatherLayerLayout(
   span2: number,
   chord: number,
 ): WingFeatherLayerLayout {
-  // Strictly separated Y-elevation strata in wing-local space (+Y = dorsal/outer surface when folded):
-  //   Alula:       y = +0.0086
-  //   Coverts:     y = +0.0068 .. +0.0040 (5 blades, step -0.00070)
-  //   Secondaries: y = +0.0014 .. -0.0021 (6 blades, step -0.00070) -> gap >= 0.0026 below coverts!
-  //   Primaries:   y = -0.0048 .. -0.0090 (7 blades, step -0.00070) -> gap >= 0.0027 below secondaries!
-  const stepY = 0.0007;
+  // Strictly separated outward Y-elevation strata in wing-local space (+Y = dorsal/outer flank when folded),
+  // densely stacked so volumetric 3D feather blades read as one plush cohesive wing with ZERO air-slat gaps
+  // AND strictly >= 0.0024m tier clearance so zero blades ever clip into the torso flank or z-fight:
+  //   Alula:       y = +0.0110
+  //   Coverts:     y = +0.0092 .. +0.0070 (5 blades, step -0.00055)
+  //   Secondaries: y = +0.0044 .. +0.00165 (6 blades, step -0.00055) -> gap = 0.0026 below coverts!
+  //   Primaries:   y = -0.00095 .. -0.00425 (7 blades, step -0.00055) -> gap = 0.0026 below secondaries!
+  const stepY = 0.00055;
 
   const coverts: WingFeatherBladePlacement[] = [];
   for (let i = 0; i < 5; i++) {
     const t = i / 4;
     coverts.push({
       index: i,
-      posX: side * (0.004 + t * span1 * 0.84),
-      posY: 0.0068 - i * stepY,
-      posZ: -chord * 0.02 - t * 0.004,
-      foldYaw: -side * (1.42 + t * 0.05),
+      posX: side * (0.003 + t * span1 * 0.82),
+      posY: 0.0092 - i * stepY,
+      posZ: -chord * 0.015 - t * 0.0035,
+      foldYaw: -side * (1.44 + t * 0.045),
       flyYaw: -side * (0.08 + t * 0.2),
-      pitchX: 0.032 + t * 0.012,
-      rollZ: side * (0.025 + t * 0.018),
-      scaleX: 0.96 - t * 0.06,
-      scaleZ: 0.92 + t * 0.08,
+      pitchX: 0.028 + t * 0.01,
+      rollZ: side * (0.02 + t * 0.014),
+      scaleX: 0.98 - t * 0.05,
+      scaleZ: 0.94 + t * 0.08,
     });
   }
 
@@ -637,32 +639,32 @@ export function computeWingFeatherLayerLayout(
     const t = i / 5;
     secondaries.push({
       index: i,
-      posX: side * (0.002 + t * span2 * 0.88),
-      posY: 0.0014 - i * stepY,
-      posZ: -chord * 0.055 - t * 0.005,
-      foldYaw: -side * (1.45 + t * 0.05),
+      posX: side * (0.0015 + t * span2 * 0.86),
+      posY: 0.0044 - i * stepY,
+      posZ: -chord * 0.045 - t * 0.0045,
+      foldYaw: -side * (1.46 + t * 0.045),
       flyYaw: -side * (0.07 + t * 0.32),
-      pitchX: 0.024 + t * 0.012,
-      rollZ: side * (0.022 + t * 0.016),
-      scaleX: 0.95 - t * 0.05,
-      scaleZ: 0.88 + t * 0.14,
+      pitchX: 0.022 + t * 0.01,
+      rollZ: side * (0.018 + t * 0.014),
+      scaleX: 0.98 - t * 0.04,
+      scaleZ: 0.9 + t * 0.14,
     });
   }
 
   const primaries: WingFeatherBladePlacement[] = [];
   for (let i = 0; i < 7; i++) {
     const t = i / 6;
-    const lenMul = 0.78 + Math.sin(t * Math.PI * 0.84 + 0.24) * 0.25;
+    const lenMul = 0.8 + Math.sin(t * Math.PI * 0.84 + 0.24) * 0.24;
     primaries.push({
       index: i,
-      posX: side * (0.0015 + t * 0.0095),
-      posY: -0.0048 - i * stepY,
-      posZ: -chord * 0.03 + t * 0.0055,
-      foldYaw: -side * (1.48 + t * 0.045),
+      posX: side * (0.001 + t * 0.0085),
+      posY: -0.00095 - i * stepY,
+      posZ: -chord * 0.025 + t * 0.005,
+      foldYaw: -side * (1.49 + t * 0.04),
       flyYaw: -side * (0.44 + t * 1.04),
-      pitchX: 0.018 + t * 0.012,
-      rollZ: side * (0.018 + t * 0.015),
-      scaleX: 0.96 - t * 0.14,
+      pitchX: 0.016 + t * 0.01,
+      rollZ: side * (0.016 + t * 0.012),
+      scaleX: 0.98 - t * 0.12,
       scaleZ: lenMul,
     });
   }
@@ -677,14 +679,65 @@ export function computeWingFeatherLayerLayout(
     secondaries,
     primaries,
     alula: {
-      posX: side * 0.002,
-      posY: 0.0086,
+      posX: side * 0.0018,
+      posY: 0.011,
       posZ: chord * 0.125,
-      foldYaw: -side * 1.44,
-      pitchX: 0.035,
+      foldYaw: -side * 1.46,
+      pitchX: 0.03,
     },
     minTierVerticalGap: Math.min(lowestCovertY - highestSecondaryY, lowestSecondaryY - highestPrimaryY),
     minBladeStepGap: stepY,
+  };
+}
+
+export interface WingFlankClearanceReport {
+  /** Minimum lateral clearance (meters) between covert inner surface and mid-upper torso flank + fur */
+  readonly covertFlankClearance: number;
+  /** Minimum lateral clearance (meters) between secondary inner surface and mid-lower torso flank + fur */
+  readonly secondaryFlankClearance: number;
+  /** Minimum lateral clearance (meters) between primary inner surface and tapered lower rump + fur */
+  readonly primaryFlankClearance: number;
+  readonly hasTorsoClipping: boolean;
+}
+
+/**
+ * Pure deterministic geometric clearance verifier proving that folded volumetric 3D wings
+ * (coverts, secondaries, primaries) remain strictly outside the sculpted torso flank + fur shell
+ * envelope in perched and fluffed states so wing textures never jam or clip into the body.
+ */
+export function evaluateWingFlankClearance(params: {
+  shoulderX: number;
+  torsoMidFlankX: number;
+  torsoLowerFlankX: number;
+  torsoRumpFlankX: number;
+  furLength: number;
+  fluffAmount: number;
+  bladeHalfThickness?: number;
+}): WingFlankClearanceReport {
+  const layout = computeWingFeatherLayerLayout(1, 0.044, 0.042, 0.055);
+  const fluff = Math.max(0, Math.min(1, params.fluffAmount));
+  const bladeVentralHalf = params.bladeHalfThickness ?? 0.0014;
+  // Adaptive wing outward shift tracks torso fluff lift smoothly (matching windowBirdRig.ts)
+  const effectiveShoulderX = Math.abs(params.shoulderX) + fluff * 0.0024;
+  const furExt = params.furLength * (1 + fluff * 0.45);
+
+  const lowestCovert = layout.coverts[layout.coverts.length - 1].posY;
+  const lowestSecondary = layout.secondaries[layout.secondaries.length - 1].posY;
+  const lowestPrimary = layout.primaries[layout.primaries.length - 1].posY;
+
+  const covertFlankClearance =
+    effectiveShoulderX + lowestCovert - bladeVentralHalf - (params.torsoMidFlankX + furExt);
+  const secondaryFlankClearance =
+    effectiveShoulderX + lowestSecondary - bladeVentralHalf - (params.torsoLowerFlankX + furExt);
+  const primaryFlankClearance =
+    effectiveShoulderX + lowestPrimary - bladeVentralHalf - (params.torsoRumpFlankX + furExt);
+
+  return {
+    covertFlankClearance,
+    secondaryFlankClearance,
+    primaryFlankClearance,
+    hasTorsoClipping:
+      covertFlankClearance <= 0 || secondaryFlankClearance <= 0 || primaryFlankClearance <= 0,
   };
 }
 
@@ -834,7 +887,11 @@ export type AvianSkeletalGesture =
   | 'wing-stretch'
   | 'ruffle-shake'
   | 'preen-wing'
-  | 'happy-bounce';
+  | 'happy-bounce'
+  | 'wing-shrug-settle'
+  | 'beak-wipe'
+  | 'double-take-listen'
+  | 'sing-trill-idle';
 
 export type BirdInteractionKind =
   | 'greet-uncover'
@@ -933,9 +990,14 @@ export interface AvianSkeletalPose {
   readonly rightWingExtend: number;
   /** Subtle leading-edge alula (thumb feather) flare during flutters & wing stretches (0..1) */
   readonly alulaFlare: number;
-  /** Tail pitch & lateral fan wag */
+  /** Subtle vertical shoulder shrug & breathing micro-lift of folded wings (bird-local meters) */
+  readonly wingShrugY: number;
+  /** Subtle feather-blade ripple cascade during wing shrugs, ruffles, stretches & trills */
+  readonly wingRipple: number;
+  /** Tail pitch, lateral wag & dynamic fan spread during stretches, ruffles & bounces */
   readonly tailPitch: number;
   readonly tailYaw: number;
+  readonly tailSpreadExtra: number;
   /** Crest raise (-0.4 tucked in sleep/bliss .. +0.75 perked alert) */
   readonly crestRaise: number;
   /** Extra feather fluff 0..1 from petting/ruffling/singing */
@@ -1080,7 +1142,7 @@ export function createAvianSkeletonAnimState(seed = 20260917): AvianSkeletonAnim
     gesture: 'idle',
     gestureElapsed: 0,
     gestureDuration: 0,
-    gestureCooldown: 1.6, // Starts feeling alive within ~1.6 seconds!
+    gestureCooldown: 1.2, // Starts feeling alive within ~1.2 seconds!
     gestureSide: 1,
     interactionKind: null,
     interactionElapsed: 0,
@@ -1202,7 +1264,7 @@ export function stepAvianSkeletonAnim(
     state.saccadeTimer -= safeDt;
     if (state.saccadeTimer <= 0) {
       const prevYaw = state.targetGazeYaw;
-      state.saccadeTimer = randBetween(state, 1.15, 2.75);
+      state.saccadeTimer = randBetween(state, 0.95, 2.25);
       const roll = nextSkeletonRand(state);
       if (roll < 0.3) {
         // Look intently toward viewer with charming slight cocked head
@@ -1296,18 +1358,30 @@ export function stepAvianSkeletonAnim(
       state.gestureElapsed = 0;
       state.gestureSide = nextSkeletonRand(state) < 0.5 ? -1 : 1;
       state.gestureCount += 1;
-      if (r < 0.24) {
+      if (r < 0.14) {
         state.gesture = 'curious-tilt';
-        state.gestureDuration = randBetween(state, 1.5, 2.2);
-      } else if (r < 0.46) {
-        state.gesture = 'wing-stretch';
+        state.gestureDuration = randBetween(state, 1.45, 2.05);
+      } else if (r < 0.27) {
+        state.gesture = 'double-take-listen';
         state.gestureDuration = randBetween(state, 1.8, 2.35);
-      } else if (r < 0.66) {
+      } else if (r < 0.4) {
+        state.gesture = 'wing-shrug-settle';
+        state.gestureDuration = randBetween(state, 1.05, 1.4);
+      } else if (r < 0.53) {
+        state.gesture = 'wing-stretch';
+        state.gestureDuration = randBetween(state, 1.85, 2.4);
+      } else if (r < 0.65) {
         state.gesture = 'ruffle-shake';
-        state.gestureDuration = randBetween(state, 1.25, 1.65);
-      } else if (r < 0.85) {
+        state.gestureDuration = randBetween(state, 1.35, 1.75);
+      } else if (r < 0.77) {
         state.gesture = 'preen-wing';
-        state.gestureDuration = randBetween(state, 1.9, 2.5);
+        state.gestureDuration = randBetween(state, 1.85, 2.45);
+      } else if (r < 0.87) {
+        state.gesture = 'beak-wipe';
+        state.gestureDuration = randBetween(state, 1.45, 1.85);
+      } else if (r < 0.94) {
+        state.gesture = 'sing-trill-idle';
+        state.gestureDuration = randBetween(state, 1.55, 2.1);
       } else {
         state.gesture = 'happy-bounce';
         state.gestureDuration = randBetween(state, 1.15, 1.5);
@@ -1319,7 +1393,7 @@ export function stepAvianSkeletonAnim(
       state.gesture = 'idle';
       state.gestureElapsed = 0;
       state.gestureDuration = 0;
-      state.gestureCooldown = randBetween(state, 2.2, 4.8);
+      state.gestureCooldown = randBetween(state, 1.35, 3.1);
     }
   }
 }
@@ -1372,8 +1446,11 @@ export function evaluateAvianSkeletalPose(
       rightWingSpread: 0,
       rightWingExtend: 0,
       alulaFlare: 0,
+      wingShrugY: 0,
+      wingRipple: 0,
       tailPitch: 0,
       tailYaw: 0,
+      tailSpreadExtra: 0,
       crestRaise: 0,
       extraFluff: 0,
       extraBlink: covered ? 1 : 0,
@@ -1413,8 +1490,11 @@ export function evaluateAvianSkeletalPose(
       rightWingSpread: 0,
       rightWingExtend: 0,
       alulaFlare: 0,
+      wingShrugY: sleepBreath * 0.0008,
+      wingRipple: 0,
       tailPitch: -0.1,
       tailYaw: 0,
+      tailSpreadExtra: 0,
       crestRaise: -0.32,
       extraFluff: 0.48,
       extraBlink: 1,
@@ -1478,13 +1558,17 @@ export function evaluateAvianSkeletalPose(
   headPitch -= vocalMimic.vocalHeadLift;
   spinePitch -= vocal * 0.075;
 
-  let leftWingSpread = 0;
+  // Subtle continuous breathing micro-lift on folded wings + lively base tail-balance
+  let leftWingSpread = Math.max(0, breath) * 0.016;
   let leftWingExtend = 0;
-  let rightWingSpread = 0;
+  let rightWingSpread = Math.max(0, breath) * 0.016;
   let rightWingExtend = 0;
   let alulaFlare = 0;
+  let wingShrugY = breath * 0.0014;
+  let wingRipple = Math.sin(t * 2.55 - 0.5) * 0.014;
   let tailPitch = Math.sin(t * 1.9) * 0.035 + vocalMimic.vocalTailPump;
   let tailYaw = Math.sin(t * 0.95) * 0.04;
+  let tailSpreadExtra = vocal * 0.16;
   let crestRaise = 0.08 + vocal * 0.22 + vocalMimic.vocalCrestPulse + cw * 0.16;
   let extraFluff = vocal * 0.28;
   let extraBlink =
@@ -1497,6 +1581,7 @@ export function evaluateAvianSkeletalPose(
     const fu = anim.tailFlickElapsed / 0.42;
     const flick = Math.sin(fu * Math.PI) * Math.sin(fu * Math.PI * 2.2);
     tailPitch += flick * 0.22;
+    tailSpreadExtra = Math.max(tailSpreadExtra, Math.sin(fu * Math.PI) * 0.18);
     pelvisY += Math.sin(fu * Math.PI) * 0.0025;
   }
 
@@ -1510,42 +1595,90 @@ export function evaluateAvianSkeletalPose(
       pelvisY += env * 0.004;
       spinePitch += env * 0.08;
       neckPitch -= env * 0.08;
-      headRoll += side * env * 0.34;
-      headYaw += side * env * 0.18;
-      crestRaise += env * 0.34;
-      eyeAlertOpen = Math.max(eyeAlertOpen, env * 0.5);
+      headRoll += side * env * 0.36;
+      headYaw += side * env * 0.2;
+      crestRaise += env * 0.36;
+      eyeAlertOpen = Math.max(eyeAlertOpen, env * 0.55);
+    } else if (anim.gesture === 'double-take-listen') {
+      // Charming avian listening double-take: crisp cock left -> hold -> snap opposite side -> little inquisitive chirp!
+      const phaseA = u < 0.46 ? smooth01(Math.min(1, u / 0.12)) * (1 - smooth01(Math.max(0, (u - 0.38) / 0.08))) : 0;
+      const phaseB = u >= 0.42 ? smooth01(Math.min(1, (u - 0.42) / 0.1)) * (1 - smooth01(Math.max(0, (u - 0.84) / 0.16))) : 0;
+      const chirpPulse = u > 0.56 && u < 0.74 ? Math.sin(((u - 0.56) / 0.18) * Math.PI) : 0;
+      const tiltNet = side * (phaseA * 0.38 - phaseB * 0.34);
+      const yawNet = side * (phaseA * 0.24 - phaseB * 0.22);
+      const activeEnv = Math.max(phaseA, phaseB);
+      pelvisY += activeEnv * 0.0045;
+      spinePitch += activeEnv * 0.06;
+      neckRoll += tiltNet * 0.35;
+      headRoll += tiltNet * 0.82;
+      headYaw += yawNet;
+      headPitch -= activeEnv * 0.07;
+      beakOpen = Math.max(beakOpen, chirpPulse * 0.18);
+      upperBeakMicroTilt = Math.max(upperBeakMicroTilt, chirpPulse * 0.032);
+      throatPulse = Math.max(throatPulse, chirpPulse * 0.65);
+      crestRaise += activeEnv * 0.44;
+      eyeAlertOpen = Math.max(eyeAlertOpen, activeEnv * 0.72);
+      tailPitch += chirpPulse * 0.12;
+    } else if (anim.gesture === 'wing-shrug-settle') {
+      // Classic perched bird double wing-hike / shoulder shrug & neat covert tuck settle!
+      const doubleHike =
+        (u < 0.42 ? Math.sin((u / 0.42) * Math.PI) : 0) +
+        (u > 0.36 && u < 0.84 ? Math.sin(((u - 0.36) / 0.48) * Math.PI) * 0.82 : 0);
+      const settleEnv = u > 0.75 ? Math.sin(((u - 0.75) / 0.25) * Math.PI) : 0;
+      pelvisY -= doubleHike * 0.0038;
+      spinePitch += doubleHike * 0.07;
+      wingShrugY += doubleHike * 0.0072;
+      leftWingSpread += doubleHike * 0.17;
+      rightWingSpread += doubleHike * 0.17;
+      leftWingExtend += doubleHike * 0.08;
+      rightWingExtend += doubleHike * 0.08;
+      alulaFlare = Math.max(alulaFlare, doubleHike * 0.42);
+      wingRipple += Math.sin(u * Math.PI * 5) * 0.12 * Math.max(doubleHike, settleEnv);
+      tailPitch += (doubleHike * 0.15 - settleEnv * 0.08);
+      tailSpreadExtra = Math.max(tailSpreadExtra, doubleHike * 0.22);
+      extraFluff = Math.max(extraFluff, doubleHike * 0.26);
+      crestRaise += doubleHike * 0.18;
     } else if (anim.gesture === 'wing-stretch') {
-      const env = u < 0.28 ? smooth01(u / 0.28) : u < 0.72 ? 1 : 1 - smooth01((u - 0.72) / 0.28);
-      pelvisY -= env * 0.0075;
-      pelvisX -= side * env * 0.006;
-      spinePitch += env * 0.16;
-      spineRoll -= side * env * 0.14;
-      neckPitch -= env * 0.1;
+      const env = u < 0.26 ? smooth01(u / 0.26) : u < 0.72 ? 1 : 1 - smooth01((u - 0.72) / 0.28);
+      const settleHike = u > 0.76 ? Math.sin(((u - 0.76) / 0.24) * Math.PI) : 0;
+      pelvisY -= env * 0.008;
+      pelvisX -= side * env * 0.0065;
+      spinePitch += env * 0.17;
+      spineRoll -= side * env * 0.15;
+      neckPitch -= env * 0.11;
+      wingShrugY += settleHike * 0.0048;
       if (side < 0) {
-        leftWingSpread += env * 0.54;
-        leftWingExtend += env * 0.45;
+        leftWingSpread += env * 0.62 + settleHike * 0.12;
+        leftWingExtend += env * 0.54;
       } else {
-        rightWingSpread += env * 0.54;
-        rightWingExtend += env * 0.45;
+        rightWingSpread += env * 0.62 + settleHike * 0.12;
+        rightWingExtend += env * 0.54;
       }
-      alulaFlare = Math.max(alulaFlare, env * 0.55);
-      tailYaw += side * env * 0.26;
-      tailPitch += env * 0.14;
-      crestRaise += env * 0.18;
+      alulaFlare = Math.max(alulaFlare, env * 0.68);
+      wingRipple += Math.sin(u * Math.PI * 3.5) * 0.11 * env;
+      tailYaw += side * env * 0.3;
+      tailPitch += env * 0.16;
+      tailSpreadExtra = Math.max(tailSpreadExtra, env * 0.44);
+      crestRaise += env * 0.22;
     } else if (anim.gesture === 'ruffle-shake') {
-      const puffEnv = u < 0.3 ? smooth01(u / 0.3) : 1 - smooth01((u - 0.3) / 0.7);
-      const shakeEnv = u > 0.18 && u < 0.82 ? Math.sin(((u - 0.18) / 0.64) * Math.PI) : 0;
-      const buzz = Math.sin(u * Math.PI * 16);
-      pelvisY -= puffEnv * 0.006;
-      spineRoll += buzz * 0.14 * shakeEnv;
-      headRoll -= buzz * 0.18 * shakeEnv;
-      leftWingSpread += (0.14 + Math.abs(buzz) * 0.24) * shakeEnv;
-      rightWingSpread += (0.14 + Math.abs(buzz) * 0.24) * shakeEnv;
-      alulaFlare = Math.max(alulaFlare, shakeEnv * 0.65);
-      tailYaw += buzz * 0.24 * shakeEnv;
-      extraFluff = Math.max(extraFluff, puffEnv * 0.92);
-      extraBlink = Math.max(extraBlink, shakeEnv * 0.55);
-      crestRaise += puffEnv * 0.28;
+      const puffEnv = u < 0.28 ? smooth01(u / 0.28) : 1 - smooth01((u - 0.28) / 0.72);
+      const shakeEnv = u > 0.18 && u < 0.78 ? Math.sin(((u - 0.18) / 0.6) * Math.PI) : 0;
+      const settleHike = u > 0.78 ? Math.sin(((u - 0.78) / 0.22) * Math.PI) : 0;
+      const buzz = Math.sin(u * Math.PI * 18);
+      pelvisY -= puffEnv * 0.0065;
+      spineRoll += buzz * 0.16 * shakeEnv;
+      headRoll -= buzz * 0.22 * shakeEnv;
+      wingShrugY += settleHike * 0.006 + Math.abs(buzz) * 0.0035 * shakeEnv;
+      leftWingSpread += (0.16 + Math.abs(buzz) * 0.26) * shakeEnv + settleHike * 0.14;
+      rightWingSpread += (0.16 + Math.abs(buzz) * 0.26) * shakeEnv + settleHike * 0.14;
+      alulaFlare = Math.max(alulaFlare, shakeEnv * 0.72);
+      wingRipple += buzz * 0.18 * shakeEnv;
+      tailYaw += buzz * 0.28 * shakeEnv;
+      tailSpreadExtra = Math.max(tailSpreadExtra, puffEnv * 0.34);
+      extraFluff = Math.max(extraFluff, puffEnv * 0.96);
+      cheekPuff = Math.max(cheekPuff, puffEnv * 0.65);
+      extraBlink = Math.max(extraBlink, shakeEnv * 0.62);
+      crestRaise += puffEnv * 0.32;
     } else if (anim.gesture === 'preen-wing') {
       const env = u < 0.22 ? smooth01(u / 0.22) : u < 0.78 ? 1 : 1 - smooth01((u - 0.78) / 0.22);
       const nibble = Math.abs(Math.sin(u * Math.PI * 10)) * env;
@@ -1560,19 +1693,59 @@ export function evaluateAvianSkeletalPose(
       beakOpen = Math.max(beakOpen, nibble * 0.18);
       jawGrind += Math.sin(u * Math.PI * 18) * 0.045 * env;
       if (side < 0) {
-        leftWingSpread += env * 0.2;
+        leftWingSpread += env * 0.24;
       } else {
-        rightWingSpread += env * 0.2;
+        rightWingSpread += env * 0.24;
       }
+      wingRipple += Math.sin(u * Math.PI * 10) * 0.08 * env;
+      extraFluff = Math.max(extraFluff, env * 0.38);
+    } else if (anim.gesture === 'beak-wipe') {
+      // Authentic perch beak-stropping: leans smoothly down to wipe left & right beak sides on the wooden dowel
+      const dipEnv = u < 0.18 ? smooth01(u / 0.18) : u < 0.78 ? 1 : 1 - smooth01((u - 0.78) / 0.22);
+      const swipeWave = u > 0.16 && u < 0.78 ? Math.sin(((u - 0.16) / 0.62) * Math.PI * 3) : 0;
+      const popBlink = u > 0.8 && u < 0.96 ? evaluateNaturalAvianBlink((u - 0.8) / 0.16) : 0;
+      pelvisY -= dipEnv * 0.0085;
+      spinePitch += dipEnv * 0.32;
+      neckPitch += dipEnv * 0.26;
+      headPitch += dipEnv * 0.32 + Math.abs(swipeWave) * 0.09;
+      headYaw += side * swipeWave * 0.32;
+      headRoll += side * swipeWave * 0.44;
+      tailPitch += dipEnv * 0.24;
+      extraBlink = Math.max(extraBlink, popBlink * 0.9);
+      jawGrind += swipeWave * 0.035 * dipEnv;
+      crestRaise += dipEnv * 0.16;
+    } else if (anim.gesture === 'sing-trill-idle') {
+      // Spontaneous cozy idle warble/whistle: lifts chin proudly, puffs throat & cheeks, tiny wing quiver!
+      const env = u < 0.18 ? smooth01(u / 0.18) : u < 0.8 ? 1 : 1 - smooth01((u - 0.8) / 0.2);
+      const trill = (0.28 + 0.72 * Math.abs(Math.sin(u * Math.PI * 7.5))) * env;
+      spinePitch -= env * 0.065;
+      neckPitch -= env * 0.13;
+      headPitch -= env * 0.15 + trill * 0.05;
+      headRoll += side * env * 0.12;
+      beakOpen = Math.max(beakOpen, trill * 0.34);
+      upperBeakMicroTilt = Math.max(upperBeakMicroTilt, trill * 0.068);
+      tongueBob = Math.max(tongueBob, trill * 0.8);
+      throatPulse = Math.max(throatPulse, trill * 1.0);
+      cheekPuff = Math.max(cheekPuff, env * (0.42 + 0.38 * trill));
+      happyEyeSquint = Math.max(happyEyeSquint, env * 0.38);
+      leftWingSpread += trill * 0.08;
+      rightWingSpread += trill * 0.08;
+      wingRipple += Math.sin(u * Math.PI * 10) * 0.06 * env;
+      tailPitch -= trill * 0.11;
+      tailSpreadExtra = Math.max(tailSpreadExtra, env * 0.18);
+      crestRaise += env * (0.24 + 0.16 * trill);
       extraFluff = Math.max(extraFluff, env * 0.34);
     } else if (anim.gesture === 'happy-bounce') {
       const bob = Math.abs(Math.sin(u * Math.PI * 2));
       pelvisY -= (1 - bob) * 0.009 - bob * 0.005;
       spinePitch += (0.5 - bob) * 0.14;
-      leftWingSpread += bob * 0.22;
-      rightWingSpread += bob * 0.22;
-      alulaFlare = Math.max(alulaFlare, bob * 0.45);
+      wingShrugY += bob * 0.005;
+      leftWingSpread += bob * 0.24;
+      rightWingSpread += bob * 0.24;
+      alulaFlare = Math.max(alulaFlare, bob * 0.5);
+      wingRipple += Math.sin(u * Math.PI * 4) * 0.1 * bob;
       tailPitch += bob * 0.16;
+      tailSpreadExtra = Math.max(tailSpreadExtra, bob * 0.26);
       beakOpen = Math.max(beakOpen, bob * 0.22);
       upperBeakMicroTilt = Math.max(upperBeakMicroTilt, bob * 0.036);
       tongueBob = Math.max(tongueBob, bob * 0.55);
@@ -1758,8 +1931,11 @@ export function evaluateAvianSkeletalPose(
     rightWingSpread,
     rightWingExtend,
     alulaFlare,
+    wingShrugY,
+    wingRipple,
     tailPitch,
     tailYaw,
+    tailSpreadExtra,
     crestRaise,
     extraFluff,
     extraBlink,

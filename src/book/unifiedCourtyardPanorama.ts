@@ -677,11 +677,14 @@ export function createUnifiedCourtyardPanorama(
   anisotropy: number,
   onReady?: () => void,
   isSoftwareGl: boolean = false,
+  options?: { useCompactResolution?: boolean; useLightShader?: boolean },
 ): UnifiedCourtyardPanoramaRig {
+  const useCompact = options?.useCompactResolution ?? isSoftwareGl;
+  const useLightShader = options?.useLightShader ?? isSoftwareGl;
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const processor = createUnifiedPanoramaTextureProcessor(anisotropy, onReady, isSoftwareGl);
+  const processor = createUnifiedPanoramaTextureProcessor(anisotropy, onReady, useCompact);
   disposables.push(processor.texture);
 
   const depthTexture = createUnifiedDepthTexture();
@@ -707,7 +710,7 @@ export function createUnifiedCourtyardPanorama(
   const material = new THREE.ShaderMaterial({
     uniforms,
     vertexShader: UNIFIED_VERTEX_SHADER,
-    fragmentShader: isSoftwareGl ? UNIFIED_FRAGMENT_SHADER_SW : UNIFIED_FRAGMENT_SHADER_GPU,
+    fragmentShader: useLightShader ? UNIFIED_FRAGMENT_SHADER_SW : UNIFIED_FRAGMENT_SHADER_GPU,
     transparent: true,
     depthWrite: false,
     fog: false,
@@ -715,7 +718,7 @@ export function createUnifiedCourtyardPanorama(
   });
   disposables.push(material);
 
-  const geo = createUnifiedCycloramaGeometry(144, 8);
+  const geo = createUnifiedCycloramaGeometry(useCompact ? 96 : 144, 8);
   disposables.push(geo);
 
   const mesh = new THREE.Mesh(geo, material);

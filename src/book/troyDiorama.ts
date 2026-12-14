@@ -685,6 +685,7 @@ function createGreekSailTexture(): THREE.CanvasTexture {
 export function createTroyDiorama(
   anisotropy: number,
   enableRealTimeShadows = true,
+  shadowMapSize = 1024,
 ): TroyDioramaRig {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -1520,7 +1521,7 @@ export function createTroyDiorama(
   troyKeyShadowLight.position.set(...computeTroyShadowLightOffset('lamp', 4.4));
   troyKeyShadowLight.target.position.set(0, 0.14, 0);
   troyKeyShadowLight.castShadow = enableRealTimeShadows;
-  troyKeyShadowLight.shadow.mapSize.set(2048, 2048);
+  troyKeyShadowLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
   troyKeyShadowLight.shadow.camera.near = 1.8;
   troyKeyShadowLight.shadow.camera.far = 7.2;
   troyKeyShadowLight.shadow.bias = -0.00025;

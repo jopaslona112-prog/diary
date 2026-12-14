@@ -1431,6 +1431,12 @@ export function createCourtyardTrafficRig(
       headlightMat,
       taillightMat,
     ];
+    // Pre-enable transparent=true with depthWrite=true (car meshes sit at renderOrder=3 above panorama/road)
+    // so fading cars at entry/exit never triggers mid-frame WebGL shader recompilation stalls on mobile GPUs.
+    for (let m = 0; m < fadeableSolidMats.length; m++) {
+      fadeableSolidMats[m].transparent = true;
+      fadeableSolidMats[m].depthWrite = true;
+    }
 
     const variants = {} as Record<CourtyardCarStyleId, CarStyleVariantRig>;
     for (const style of COURTYARD_CAR_STYLES) {
@@ -1549,14 +1555,7 @@ export function createCourtyardTrafficRig(
 
   const setSlotFadeState = (slot: PooledCarSlot, opacity: number) => {
     const wantsFade = opacity < 0.992;
-    if (wantsFade !== slot.isFadingMode) {
-      slot.isFadingMode = wantsFade;
-      for (let m = 0; m < slot.fadeableSolidMats.length; m++) {
-        const mat = slot.fadeableSolidMats[m];
-        mat.transparent = wantsFade;
-        mat.needsUpdate = true;
-      }
-    }
+    slot.isFadingMode = wantsFade;
     const clampedOp = wantsFade ? clamp01(opacity) : 1.0;
     const keepDepth = !wantsFade || clampedOp > 0.35;
     for (let m = 0; m < slot.fadeableSolidMats.length; m++) {

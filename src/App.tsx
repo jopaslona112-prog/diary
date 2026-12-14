@@ -22,8 +22,10 @@ import {
 } from './book/customStorage';
 import { AddContentModal } from './components/AddContentModal';
 import { ControlDock } from './components/ControlDock';
+import { getCameraViewHeading } from './components/dockState';
 import { DeskGardenHud } from './components/DeskGardenHud';
 import { SnowGlobeStudioHud } from './components/SnowGlobeStudioHud';
+import { TroyWeatherHud } from './components/TroyWeatherHud';
 import { WindowBirdHud } from './components/WindowBirdHud';
 import {
   applyWindowBirdCareAction,
@@ -195,6 +197,19 @@ export default function App() {
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
+  const [cameraTransitionSeq, setCameraTransitionSeq] = useState<number>(0);
+  const prevViewStateRef = useRef<{ preset: CameraPresetId; snowGlobeOpen: boolean }>({
+    preset: cameraPreset,
+    snowGlobeOpen: false,
+  });
+
+  useEffect(() => {
+    const prev = prevViewStateRef.current;
+    if (prev.preset !== cameraPreset || (prev.snowGlobeOpen && !snowGlobeOpen)) {
+      setCameraTransitionSeq((seq) => seq + 1);
+    }
+    prevViewStateRef.current = { preset: cameraPreset, snowGlobeOpen };
+  }, [cameraPreset, snowGlobeOpen]);
 
   const canEditPages = useMemo(
     () =>
@@ -205,6 +220,10 @@ export default function App() {
 
   const spreadMetas = useMemo(() => buildSpreadMetas(leaves), [leaves]);
   const activeMeta = spreadMetas[currentSpread] ?? spreadMetas[0];
+  const viewHeading = useMemo(
+    () => getCameraViewHeading(cameraPreset, activeMeta),
+    [cameraPreset, activeMeta],
+  );
 
   const customLeaves = useMemo(
     () =>
@@ -1061,6 +1080,8 @@ export default function App() {
       data-traffic-back={trafficBackCount}
       data-traffic-right={trafficRightCount}
       data-traffic-lead-zone={trafficLeadZone}
+      data-view-heading={viewHeading.title}
+      data-camera-transition-seq={cameraTransitionSeq}
       data-hud-collapsed={String(hudCollapsed)}
     >
       {/* Dedicated isolated WebGL canvas mount */}
@@ -1085,20 +1106,30 @@ export default function App() {
       {/* Minimal Top-Left Editorial Title (hidden while inside the snow globe alcove) */}
       {!snowGlobeOpen && (
       <header
-        className={`fixed top-0 left-0 right-0 z-10 pointer-events-none px-3.5 sm:px-5 pb-3 bg-gradient-to-b from-[#120c08]/85 via-[#120c08]/42 to-transparent transition-opacity duration-200 ${
-          hudCollapsed ? 'opacity-0' : 'opacity-100'
+        className={`fixed top-0 left-0 right-0 z-10 pointer-events-none px-3.5 sm:px-5 pb-3 bg-gradient-to-b from-[#120c08]/85 via-[#120c08]/42 to-transparent transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          hudCollapsed ? 'opacity-0 -translate-y-2' : 'opacity-100 translate-y-0'
         }`}
         style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
       >
-        <h1 className="font-editorial text-lg sm:text-2xl font-semibold tracking-tight text-[#f7f1e7] leading-tight drop-shadow-[0_2px_10px_rgba(10,6,4,0.96)] truncate">
-          Дневник впечатлений
+        <h1
+          key={`${viewHeading.transitionKey}-${cameraTransitionSeq}`}
+          className="hud-heading-enter font-editorial text-lg sm:text-2xl font-semibold tracking-tight text-[#f7f1e7] leading-tight drop-shadow-[0_2px_10px_rgba(10,6,4,0.96)] truncate"
+        >
+          {viewHeading.title}
         </h1>
-        <p className="mt-0.5 text-[11px] sm:text-xs text-[#ebe0d1] tracking-wide drop-shadow-[0_1px_8px_rgba(10,6,4,0.98)] flex items-center gap-1.5 min-w-0">
-          <span className="truncate">{activeMeta?.title}</span>
-          <span className="hidden md:inline text-[#c4b29d] shrink-0" aria-hidden="true">
-            ·
-          </span>
-          <span className="hidden md:inline truncate text-[#dfd2c0]">{activeMeta?.subtitle}</span>
+        <p
+          key={`sub-${viewHeading.transitionKey}-${cameraTransitionSeq}-${viewHeading.isBookView ? currentSpread : 'room'}`}
+          className="hud-subtitle-enter mt-0.5 text-[11px] sm:text-xs text-[#ebe0d1] tracking-wide drop-shadow-[0_1px_8px_rgba(10,6,4,0.98)] flex items-center gap-1.5 min-w-0"
+        >
+          <span className="truncate">{viewHeading.subtitle}</span>
+          {viewHeading.detail && (
+            <>
+              <span className="hidden md:inline text-[#c4b29d] shrink-0" aria-hidden="true">
+                ·
+              </span>
+              <span className="hidden md:inline truncate text-[#dfd2c0]">{viewHeading.detail}</span>
+            </>
+          )}
           {pageAlive && livingProfile?.trackTitle && (
             <>
               <span className="text-[#c4b29d] shrink-0" aria-hidden="true">
@@ -1137,7 +1168,7 @@ export default function App() {
           role="status"
           aria-live="polite"
           data-testid="stickbug-reaction-caption"
-          className="pointer-events-none fixed z-20 top-14 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:top-4 sm:right-5 max-w-[90vw] sm:max-w-xs rounded-xl bg-[#1a120d]/92 border border-[#d4ad5a]/35 px-3.5 py-2 text-xs sm:text-[13px] font-medium text-[#f5ebd8] shadow-[0_8px_24px_rgba(0,0,0,0.55)] text-center sm:text-left"
+          className="hud-popover-enter pointer-events-none fixed z-20 top-14 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:top-4 sm:right-5 max-w-[90vw] sm:max-w-xs rounded-xl bg-[#1a120d]/92 border border-[#d4ad5a]/35 px-3.5 py-2 text-xs sm:text-[13px] font-medium text-[#f5ebd8] shadow-[0_8px_24px_rgba(0,0,0,0.55)] text-center sm:text-left"
         >
           {stickBugCaption}
         </div>
@@ -1166,11 +1197,16 @@ export default function App() {
           <button
             type="button"
             onClick={handleEnterSnowGlobe}
-            className="pointer-events-auto h-10 md:h-9 px-4 rounded-xl bg-[#16100d]/95 border border-[#d8b878]/55 text-[#f7eedf] hover:bg-[#2a2018] active:bg-[#32251d] text-xs font-medium tracking-wide shadow-[0_10px_28px_rgba(6,4,3,0.68)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#d6b062]"
+            className="hud-contextual-enter pointer-events-auto h-10 md:h-9 px-4 rounded-xl bg-[#16100d]/95 border border-[#d8b878]/55 text-[#f7eedf] hover:bg-[#2a2018] active:bg-[#32251d] text-xs font-medium tracking-wide shadow-[0_10px_28px_rgba(6,4,3,0.68)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#d6b062]"
           >
             Войти в снежный шар
           </button>
         </div>
+      )}
+
+      {/* Contextual Weather Control Strictly for the Battle of Troy Diorama */}
+      {!snowGlobeOpen && cameraPreset === 'troy' && !hudCollapsed && (
+        <TroyWeatherHud weatherMode={weatherMode} onWeatherMode={handleWeatherMode} />
       )}
 
       {/* Contextual Botanical Planting Panel when Inspecting the L-Shaped Corner Desk Garden */}
@@ -1257,7 +1293,6 @@ export default function App() {
           spreadMetas={spreadMetas}
           cameraPreset={cameraPreset}
           lightingMood={lightingMood}
-          weatherMode={weatherMode}
           curtainsClosed={curtainsClosed}
           audioEnabled={audioEnabled}
           audioVolume={audioVolume}
@@ -1266,6 +1301,7 @@ export default function App() {
           spotifyEmbedUrl={livingProfile?.spotifyEmbedUrl ?? null}
           spotifyEmbedOpen={spotifyEmbedOpen}
           collapsed={hudCollapsed}
+          viewTransitionSeq={cameraTransitionSeq}
           showAddPage={canEditPages}
           onSelectSpread={handleSelectSpread}
           onPrev={handlePrev}
@@ -1274,7 +1310,6 @@ export default function App() {
           onToggleSpotifyEmbed={handleToggleSpotifyEmbed}
           onCameraPreset={handleCameraPreset}
           onLightingMood={handleLightingMood}
-          onWeatherMode={handleWeatherMode}
           onToggleCurtains={handleToggleCurtains}
           onToggleAudio={handleToggleAudio}
           onVolumeChange={handleVolumeChange}
