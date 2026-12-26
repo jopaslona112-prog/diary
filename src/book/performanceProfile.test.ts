@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computePerformanceBudget,
   detectPerformanceTier,
+  resolveGraphicsQualityBudget,
 } from './performanceProfile';
 
 test('detectPerformanceTier identifies software WebGL, mobile phones, and desktop GPUs accurately', () => {
@@ -55,6 +56,36 @@ test('detectPerformanceTier identifies software WebGL, mobile phones, and deskto
     }),
     'desktop',
   );
+
+  // Narrow split-screen desktop preview iframe must keep desktop MSAA and sharpness
+  assert.equal(
+    detectPerformanceTier({
+      isSoftwareGl: false,
+      viewportWidth: 600,
+      viewportHeight: 740,
+      hasCoarsePointer: false,
+      maxTouchPoints: 0,
+      hardwareConcurrency: 4,
+      deviceMemoryGb: 4,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    }),
+    'desktop',
+  );
+
+  // Touchscreen desktop laptop with mouse in a split-screen pane must keep desktop MSAA
+  assert.equal(
+    detectPerformanceTier({
+      isSoftwareGl: false,
+      viewportWidth: 820,
+      viewportHeight: 620,
+      hasCoarsePointer: false,
+      maxTouchPoints: 10,
+      hardwareConcurrency: 8,
+      deviceMemoryGb: 8,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    }),
+    'desktop',
+  );
 });
 
 test('mobile performance budget meaningfully cuts pixel ratio, shadows, texture load, and particles while preserving visuals', () => {
@@ -84,4 +115,25 @@ test('mobile performance budget meaningfully cuts pixel ratio, shadows, texture 
 
   assert.equal(software.pixelRatio, 1);
   assert.equal(software.enableShadows, false);
+});
+
+test('resolveGraphicsQualityBudget honors auto, high, and eco overrides while keeping software WebGL safe', () => {
+  const autoDesktop = resolveGraphicsQualityBudget('auto', 'desktop', 2, 16);
+  const highOnMobile = resolveGraphicsQualityBudget('high', 'mobile', 2, 16);
+  const ecoOnDesktop = resolveGraphicsQualityBudget('eco', 'desktop', 2, 16);
+  const highOnSoftware = resolveGraphicsQualityBudget('high', 'software', 2, 16);
+
+  assert.equal(autoDesktop.pixelRatio, 2);
+  assert.equal(autoDesktop.enableShadows, true);
+
+  assert.equal(highOnMobile.tier, 'desktop');
+  assert.equal(highOnMobile.pixelRatio, 2);
+  assert.equal(highOnMobile.enableShadows, true);
+
+  assert.equal(ecoOnDesktop.pixelRatio, 1);
+  assert.equal(ecoOnDesktop.enableShadows, false);
+
+  assert.equal(highOnSoftware.tier, 'software');
+  assert.equal(highOnSoftware.pixelRatio, 1);
+  assert.equal(highOnSoftware.enableShadows, false);
 });

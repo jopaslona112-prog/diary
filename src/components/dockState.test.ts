@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DESKTOP_CAMERA_PRESETS,
+  GRAPHICS_QUALITY_LABELS,
+  GRAPHICS_QUALITY_ORDER,
   MOBILE_CAMERA_PRESETS,
   WEATHER_LABELS,
   getAtmosphereSummaryLabel,
@@ -44,6 +46,11 @@ test('camera, room lighting, and Troy weather labels resolve concisely in Russia
   assert.equal(WEATHER_LABELS.none, 'Ясно');
   assert.equal(WEATHER_LABELS.snow, 'Снег');
   assert.equal(WEATHER_LABELS.rain, 'Дождь');
+
+  assert.deepEqual([...GRAPHICS_QUALITY_ORDER], ['auto', 'high', 'eco']);
+  assert.equal(GRAPHICS_QUALITY_LABELS.auto, 'Авто');
+  assert.equal(GRAPHICS_QUALITY_LABELS.high, 'Высокое');
+  assert.equal(GRAPHICS_QUALITY_LABELS.eco, 'Эконом');
 });
 
 test('getCameraViewHeading switches smoothly between diary metadata on book views and focal headings on room views', () => {

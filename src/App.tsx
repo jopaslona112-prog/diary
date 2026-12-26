@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookScene,
   type CameraPresetId,
+  type GraphicsQualityMode,
   type LightingMoodId,
   type LivingAudioSourceMode,
   type LivingSpreadProfile,
@@ -12,6 +13,7 @@ import {
   type WeatherOverlayMode,
   type WinterGardenBirdAudioState,
 } from './book/BookScene';
+import { loadSavedGraphicsQuality } from './book/performanceProfile';
 import { buildSpreadMetas, INITIAL_LEAVES, type BookLeafSpec } from './book/bookData';
 import { isPortraitMobileViewport } from './book/bookMath';
 import { cycleWeatherOverlayMode } from './book/weatherOverlayMath';
@@ -115,9 +117,23 @@ export default function App() {
       : 'studio',
   );
   const [lightingMood, setLightingMood] = useState<LightingMoodId>('lamp');
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityMode>(() =>
+    loadSavedGraphicsQuality(),
+  );
   const [bloodMoon, setBloodMoon] = useState<boolean>(false);
   const [weatherMode, setWeatherMode] = useState<WeatherOverlayMode>('none');
   const [curtainsClosed, setCurtainsClosed] = useState<boolean>(false);
+  const [napoleonClickCount, setNapoleonClickCount] = useState<number>(0);
+  const [bookshelfClickCount, setBookshelfClickCount] = useState<number>(0);
+  const [santaClickCount, setSantaClickCount] = useState<number>(0);
+  const [bookshelfGarlandMode, setBookshelfGarlandMode] = useState<string>('cozy-twinkle');
+  const [roomEasterEggToast, setRoomEasterEggToast] = useState<{
+    id: number;
+    source: 'napoleon' | 'bookshelf' | 'santa';
+    caption: string;
+  } | null>(null);
+  const roomToastTimerRef = useRef<number | null>(null);
+  const roomToastSeqRef = useRef<number>(0);
   const [audioVolume, setAudioVolume] = useState<number>(() => loadSavedAudioVolume());
   const [audioEnabled, setAudioEnabled] = useState<boolean>(() => loadSavedAudioVolume() > 0.005);
   const lastNonZeroVolumeRef = useRef<number>(
@@ -197,6 +213,7 @@ export default function App() {
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
+  const [sceneInitError, setSceneInitError] = useState<string | null>(null);
   const [cameraTransitionSeq, setCameraTransitionSeq] = useState<number>(0);
   const prevViewStateRef = useRef<{ preset: CameraPresetId; snowGlobeOpen: boolean }>({
     preset: cameraPreset,
@@ -238,8 +255,11 @@ export default function App() {
     const mount = canvasMountRef.current;
     if (!mount) return;
     let cancelled = false;
+    setSceneInitError(null);
 
-    const bookScene = new BookScene(mount, INITIAL_LEAVES, INITIAL_SPREAD, {
+    let bookScene: BookScene;
+    try {
+      bookScene = new BookScene(mount, INITIAL_LEAVES, INITIAL_SPREAD, {
       onSpreadChange: (spread) => {
         setCurrentSpread(spread);
       },
@@ -376,10 +396,34 @@ export default function App() {
         setTrafficRightCount(snapshot.rightWindowCount);
         setTrafficLeadZone(snapshot.leadCarZone);
       },
+      onRoomEasterEgg: ({ source, caption, detail }) => {
+        if (source === 'napoleon') {
+          setNapoleonClickCount((n) => n + 1);
+        } else if (source === 'santa') {
+          setSantaClickCount((n) => n + 1);
+        } else {
+          setBookshelfClickCount((n) => n + 1);
+          setBookshelfGarlandMode(detail);
+        }
+        const id = ++roomToastSeqRef.current;
+        setRoomEasterEggToast({ id, source, caption });
+        if (roomToastTimerRef.current !== null) {
+          window.clearTimeout(roomToastTimerRef.current);
+        }
+        roomToastTimerRef.current = window.setTimeout(() => {
+          setRoomEasterEggToast(null);
+          roomToastTimerRef.current = null;
+        }, 3400);
+      },
       onWebGLContextLost: (lost) => {
         setContextLost(lost);
       },
     });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось инициализировать 3D-сцену WebGL';
+      setSceneInitError(msg);
+      return;
+    }
     sceneRef.current = bookScene;
     bookScene.setAudioVolume(initialAudioRef.current.volume);
     bookScene.setAudioEnabled(initialAudioRef.current.enabled, false);
@@ -402,6 +446,10 @@ export default function App() {
       if (stickBugCaptionTimerRef.current !== null) {
         window.clearTimeout(stickBugCaptionTimerRef.current);
         stickBugCaptionTimerRef.current = null;
+      }
+      if (roomToastTimerRef.current !== null) {
+        window.clearTimeout(roomToastTimerRef.current);
+        roomToastTimerRef.current = null;
       }
       bookScene.dispose();
       sceneRef.current = null;
@@ -601,6 +649,11 @@ export default function App() {
   const handleLightingMood = useCallback((mood: LightingMoodId) => {
     setLightingMood(mood);
     sceneRef.current?.setLightingMood(mood);
+  }, []);
+
+  const handleGraphicsQualityChange = useCallback((mode: GraphicsQualityMode) => {
+    setGraphicsQuality(mode);
+    sceneRef.current?.setGraphicsQuality(mode);
   }, []);
 
   const handleWeatherMode = useCallback((mode: WeatherOverlayMode) => {
@@ -1080,6 +1133,11 @@ export default function App() {
       data-traffic-back={trafficBackCount}
       data-traffic-right={trafficRightCount}
       data-traffic-lead-zone={trafficLeadZone}
+      data-graphics-quality={graphicsQuality}
+      data-napoleon-clicks={napoleonClickCount}
+      data-bookshelf-clicks={bookshelfClickCount}
+      data-santa-clicks={santaClickCount}
+      data-bookshelf-garland-mode={bookshelfGarlandMode}
       data-view-heading={viewHeading.title}
       data-camera-transition-seq={cameraTransitionSeq}
       data-hud-collapsed={String(hudCollapsed)}
@@ -1174,19 +1232,42 @@ export default function App() {
         </div>
       )}
 
-      {/* Subtle WebGL Context Lost Notice */}
-      {contextLost && (
+      {/* Subtle auto-fading room Easter egg toast for Napoleon window & bookshelf (zero backdrop-filter) */}
+      {roomEasterEggToast && !snowGlobeOpen && (
+        <div
+          key={roomEasterEggToast.id}
+          role="status"
+          aria-live="polite"
+          data-testid="room-easter-egg-toast"
+          data-easter-egg-source={roomEasterEggToast.source}
+          className="hud-popover-enter pointer-events-none fixed z-20 bottom-[5.25rem] md:bottom-20 left-1/2 -translate-x-1/2 max-w-[90vw] sm:max-w-md rounded-xl bg-[#17110e]/95 border border-[#d8b878]/40 px-4 py-2 text-xs sm:text-[13px] font-medium text-[#f5ebd8] shadow-[0_10px_28px_rgba(6,4,3,0.68)] text-center"
+        >
+          {roomEasterEggToast.caption}
+        </div>
+      )}
+
+      {/* Subtle WebGL Context Lost / Initialization Failure Notice */}
+      {(contextLost || sceneInitError) && (
         <div
           role="alert"
           className="fixed inset-0 z-30 flex items-center justify-center bg-[#150f0c]/95 px-6 text-center"
         >
           <div className="max-w-sm">
             <h2 className="font-editorial text-2xl font-semibold text-[#f4ede2]">
-              Контекст WebGL временно недоступен
+              {sceneInitError ? 'Не удалось запустить 3D-сцену' : 'Контекст WebGL временно недоступен'}
             </h2>
             <p className="mt-2 text-sm text-[#bfb1a0]">
-              Подождите секунду для восстановления 3D-сцены или обновите страницу.
+              {sceneInitError
+                ? 'Проверьте, что в браузере включено аппаратное ускорение WebGL, и обновите страницу.'
+                : 'Подождите секунду для восстановления 3D-сцены или обновите страницу.'}
             </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-4 h-9 px-4 rounded-xl bg-[#3a2a1e] hover:bg-[#4b3626] border border-[#d6b062]/50 text-xs font-medium text-[#fbf0db] transition-colors cursor-pointer"
+            >
+              Обновить страницу
+            </button>
           </div>
         </div>
       )}
@@ -1293,6 +1374,7 @@ export default function App() {
           spreadMetas={spreadMetas}
           cameraPreset={cameraPreset}
           lightingMood={lightingMood}
+          graphicsQuality={graphicsQuality}
           curtainsClosed={curtainsClosed}
           audioEnabled={audioEnabled}
           audioVolume={audioVolume}
@@ -1310,6 +1392,7 @@ export default function App() {
           onToggleSpotifyEmbed={handleToggleSpotifyEmbed}
           onCameraPreset={handleCameraPreset}
           onLightingMood={handleLightingMood}
+          onGraphicsQualityChange={handleGraphicsQualityChange}
           onToggleCurtains={handleToggleCurtains}
           onToggleAudio={handleToggleAudio}
           onVolumeChange={handleVolumeChange}

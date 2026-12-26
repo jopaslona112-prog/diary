@@ -6,7 +6,8 @@ import {
   SHARED_EXTERIOR_PALETTE,
   type HarmonizedExteriorMood,
 } from './windowHarmonyMath';
-import { clampParallaxVector } from './windowParallaxShader';
+import { resolvePublicAssetUrl } from './assetUrl';
+import { loadImageWithRecovery } from './imageLoader';
 import {
   evaluateUnifiedBackWindowLandmark,
   evaluateUnifiedPanoramaDepth,
@@ -14,6 +15,17 @@ import {
   evaluateUnifiedPanoramaVertical,
   UNIFIED_PANORAMA_LAYOUT,
 } from './unifiedCourtyardPanoramaMath';
+import {
+  computeNapoleonWindowWorldPosition,
+  cycleNapoleonReaction,
+  evaluateNapoleonReactionPose,
+  extractNapoleonCutoutRgba,
+  NAPOLEON_HIT_PROXY_SIZE,
+  NAPOLEON_SOURCE_CROP,
+  NAPOLEON_WINDOW_PLACEMENT,
+  resolveNapoleonWindowMoodStyle,
+  type NapoleonReactionKind,
+} from './windowNapoleonMath';
 
 const BACK_VISTA_URL = new URL(
   '../assets/images/winter_courtyard_vista_1795998244381.jpg',
@@ -32,9 +44,12 @@ const RIGHT_VISTA_URL = new URL(
 
 export interface UnifiedCourtyardPanoramaRig {
   group: THREE.Group;
+  napoleonHitProxy: THREE.Mesh;
   setMood: (mood: HarmonizedExteriorMood) => void;
   setBloodMoon: (active: boolean) => void;
   setParallaxShift: (nx: number, ny: number, lockWorldForRightWindow?: boolean) => void;
+  setNapoleonHovered: (hovered: boolean) => void;
+  triggerNapoleonEasterEgg: () => { kind: NapoleonReactionKind; caption: string };
   update: (elapsedSec: number) => void;
   disposables: Array<{ dispose: () => void }>;
 }
@@ -59,6 +74,69 @@ function createSoftBloomTexture(innerHex: string, midHex: string): THREE.CanvasT
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Loads the classroom Napoleon cardboard standee photo, removes the mint classroom wall
+ * and top-left blackboard via border-seeded flood-fill, and renders a crisp apartment-window
+ * cutout texture with subtle window-glass integration.
+ */
+function createNapoleonWindowCutoutTexture(
+  anisotropy: number,
+  onReady?: () => void,
+): THREE.CanvasTexture {
+  const outW = 288;
+  const outH = 464;
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, outW, outH);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = anisotropy;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+
+  loadImageWithRecovery(resolvePublicAssetUrl('/assets/aistudio/image_cdc3d9bb.png'), (img) => {
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    const sx = Math.round(nw * NAPOLEON_SOURCE_CROP.u0);
+    const sy = Math.round(nh * NAPOLEON_SOURCE_CROP.v0);
+    const sw = Math.max(1, Math.round(nw * (NAPOLEON_SOURCE_CROP.u1 - NAPOLEON_SOURCE_CROP.u0)));
+    const sh = Math.max(1, Math.round(nh * (NAPOLEON_SOURCE_CROP.v1 - NAPOLEON_SOURCE_CROP.v0)));
+
+    ctx.clearRect(0, 0, outW, outH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+
+    const imgData = ctx.getImageData(0, 0, outW, outH);
+    const matted = extractNapoleonCutoutRgba(imgData.data, outW, outH);
+    imgData.data.set(matted);
+    ctx.putImageData(imgData, 0, 0);
+
+    // Subtle oblique window glass sheen over the opaque cutout silhouette
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    const glassSheen = ctx.createLinearGradient(0, 0, outW, outH * 0.85);
+    glassSheen.addColorStop(0.0, 'rgba(255, 240, 212, 0.14)');
+    glassSheen.addColorStop(0.42, 'rgba(255, 232, 192, 0.03)');
+    glassSheen.addColorStop(0.68, 'rgba(180, 208, 245, 0.09)');
+    glassSheen.addColorStop(1.0, 'rgba(120, 150, 190, 0.04)');
+    ctx.fillStyle = glassSheen;
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.restore();
+
+    texture.needsUpdate = true;
+    onReady?.();
+  });
+
+  return texture;
 }
 
 /**
@@ -640,17 +718,14 @@ function createUnifiedPanoramaTextureProcessor(
   };
 
   const loadPanel = (url: string, slot: 'back' | 'bridge' | 'right') => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
+    loadImageWithRecovery(url, (img) => {
       loaded[slot] = img;
       baseMasterCanvas = null;
       delete moodCanvasCache.daylight;
       delete moodCanvasCache.twilight;
       renderMood(activeMood);
       onReady?.();
-    };
-    img.src = url;
+    });
   };
 
   loadPanel(BACK_VISTA_URL, 'back');
@@ -763,12 +838,60 @@ export function createUnifiedCourtyardPanorama(
   addBackBloom(0.715, 0.45, 1.32, magentaHaloMat);
   addBackBloom(0.81, 0.45, 1.32, warmWindowHaloMat);
 
+  // Easter-egg cardboard Napoleon cutout standing inside the bright 3rd-floor front apartment window
+  const napoleonTex = createNapoleonWindowCutoutTexture(anisotropy, onReady);
+  const napoleonGeo = new THREE.PlaneGeometry(
+    NAPOLEON_WINDOW_PLACEMENT.worldWidth,
+    NAPOLEON_WINDOW_PLACEMENT.worldHeight,
+  );
+  const napoleonMat = new THREE.MeshBasicMaterial({
+    map: napoleonTex,
+    color: 0xffe4bc,
+    transparent: true,
+    opacity: 0.94,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    fog: false,
+    toneMapped: true,
+  });
+  const napoleonPos = computeNapoleonWindowWorldPosition();
+  const napoleonMesh = new THREE.Mesh(napoleonGeo, napoleonMat);
+  napoleonMesh.position.set(napoleonPos.x, napoleonPos.y, napoleonPos.z);
+  napoleonMesh.renderOrder = 0.5;
+  group.add(napoleonMesh);
+
+  const napoleonHitGeo = new THREE.PlaneGeometry(
+    NAPOLEON_HIT_PROXY_SIZE.width,
+    NAPOLEON_HIT_PROXY_SIZE.height,
+  );
+  const napoleonHitMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    colorWrite: false,
+  });
+  const napoleonHitProxy = new THREE.Mesh(napoleonHitGeo, napoleonHitMat);
+  napoleonHitProxy.name = 'NapoleonWindowHitProxy';
+  napoleonHitProxy.position.set(napoleonPos.x, napoleonPos.y, napoleonPos.z + 0.12);
+  group.add(napoleonHitProxy);
+  disposables.push(napoleonTex, napoleonGeo, napoleonMat, napoleonHitGeo, napoleonHitMat);
+
   let currentMood: HarmonizedExteriorMood = 'lamp';
   let bloodMoonActive = false;
+  let napoleonHovered = false;
+  let napoleonClickCount = 0;
+  let napoleonReactionKind: NapoleonReactionKind | null = null;
+  let napoleonReactionStartSec = -10;
+  let napoleonReactionDuration = 0;
+  let lastElapsedSec = 0;
 
   const applyMoodVisuals = () => {
     const pal = SHARED_EXTERIOR_PALETTE[currentMood];
     processor.setMood(currentMood);
+
+    const napStyle = resolveNapoleonWindowMoodStyle(currentMood, bloodMoonActive);
+    napoleonMat.color.setHex(napStyle.tintHex);
+    napoleonMat.opacity = napStyle.opacity;
 
     if (bloodMoonActive) {
       uniforms.uTintColor.value.setHex(BLOOD_MOON_SCENE_PALETTE.vistaTint);
@@ -805,36 +928,51 @@ export function createUnifiedCourtyardPanorama(
     }
   };
 
-  let smoothStudioOffsetX = 0;
-  let smoothStudioOffsetY = 0;
-
+  // Exterior buildings stay 100% locked in world space — never slide with mouse movement
   const setParallaxShift = (
-    nx: number,
-    ny: number,
-    lockWorldForRightWindow: boolean = false,
+    _nx: number,
+    _ny: number,
+    _lockWorldForRightWindow: boolean = false,
   ) => {
-    const [cx, cy] = clampParallaxVector(nx, ny);
-    uniforms.uParallaxShift.value.set(cx, cy);
-
-    // Rigid 3D parallax offset strictly for stationary studio view (zero warping!);
-    // smoothly returns to 0 in window-right where physical 3D camera head-shift takes over.
-    const targetX = lockWorldForRightWindow ? 0 : -cx * 0.28;
-    const targetY = lockWorldForRightWindow ? 0 : -cy * 0.068;
-    smoothStudioOffsetX += (targetX - smoothStudioOffsetX) * 0.16;
-    smoothStudioOffsetY += (targetY - smoothStudioOffsetY) * 0.16;
-    group.position.set(smoothStudioOffsetX, smoothStudioOffsetY, 0);
+    uniforms.uParallaxShift.value.set(0, 0);
+    group.position.set(0, 0, 0);
   };
 
   const update = (elapsedSec: number) => {
+    lastElapsedSec = elapsedSec;
     uniforms.uTime.value = elapsedSec;
     if (windowBlooms.length >= 3) {
       const shimmer = 1 + Math.sin(elapsedSec * 1.9) * 0.04;
       windowBlooms[2].scale.set(1.32 * shimmer, 1.32 * shimmer, 1);
     }
+
+    const pose = evaluateNapoleonReactionPose(
+      napoleonReactionKind,
+      elapsedSec - napoleonReactionStartSec,
+      napoleonReactionDuration,
+      napoleonHovered,
+    );
+    napoleonMesh.position.set(napoleonPos.x, napoleonPos.y + pose.offsetY, napoleonPos.z);
+    napoleonMesh.rotation.set(0, pose.rotY, pose.rotZ);
+    napoleonMesh.scale.set(pose.scaleX, pose.scaleY, 1);
+
+    if (windowBlooms.length > 0) {
+      const bloomScale = Math.max(0.85, 1.42 * (1 + pose.windowGlowBoost * 0.45));
+      windowBlooms[0].scale.set(bloomScale, bloomScale, 1);
+    }
+  };
+
+  const triggerNapoleonEasterEgg = (): { kind: NapoleonReactionKind; caption: string } => {
+    const meta = cycleNapoleonReaction(napoleonClickCount++);
+    napoleonReactionKind = meta.kind;
+    napoleonReactionStartSec = lastElapsedSec;
+    napoleonReactionDuration = meta.durationSec;
+    return { kind: meta.kind, caption: meta.caption };
   };
 
   return {
     group,
+    napoleonHitProxy,
     setMood: (mood: HarmonizedExteriorMood) => {
       currentMood = mood;
       applyMoodVisuals();
@@ -845,6 +983,10 @@ export function createUnifiedCourtyardPanorama(
       applyMoodVisuals();
     },
     setParallaxShift,
+    setNapoleonHovered: (hovered: boolean) => {
+      napoleonHovered = hovered;
+    },
+    triggerNapoleonEasterEgg,
     update,
     disposables,
   };

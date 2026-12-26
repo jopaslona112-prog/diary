@@ -19,12 +19,15 @@ import type { CameraPresetId, LightingMoodId } from '../book/BookScene';
 import type { SpreadMeta } from '../book/bookData';
 import {
   DESKTOP_CAMERA_PRESETS,
+  GRAPHICS_QUALITY_LABELS,
+  GRAPHICS_QUALITY_ORDER,
   LIGHTING_LABELS,
   MOBILE_CAMERA_PRESETS,
   getAtmosphereSummaryLabel,
   getCameraPresetLabel,
   toggleDockPopover,
   type DockPopoverId,
+  type GraphicsQualityOption,
 } from './dockState';
 
 interface ControlDockProps {
@@ -32,6 +35,7 @@ interface ControlDockProps {
   spreadMetas: SpreadMeta[];
   cameraPreset: CameraPresetId;
   lightingMood: LightingMoodId;
+  graphicsQuality: GraphicsQualityOption;
   curtainsClosed: boolean;
   audioEnabled: boolean;
   audioVolume: number;
@@ -49,6 +53,7 @@ interface ControlDockProps {
   onToggleSpotifyEmbed: () => void;
   onCameraPreset: (preset: CameraPresetId) => void;
   onLightingMood: (mood: LightingMoodId) => void;
+  onGraphicsQualityChange: (mode: GraphicsQualityOption) => void;
   onToggleCurtains: () => void;
   onToggleAudio: () => void;
   onVolumeChange: (volume: number) => void;
@@ -118,6 +123,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   spreadMetas,
   cameraPreset,
   lightingMood,
+  graphicsQuality,
   curtainsClosed,
   audioEnabled,
   audioVolume,
@@ -135,6 +141,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onToggleSpotifyEmbed,
   onCameraPreset,
   onLightingMood,
+  onGraphicsQualityChange,
   onToggleCurtains,
   onToggleAudio,
   onVolumeChange,
@@ -513,6 +520,35 @@ export const ControlDock: React.FC<ControlDockProps> = ({
             >
               {curtainsClosed ? 'Закрыты' : 'Открыты'}
             </button>
+          </div>
+
+          <div className="h-px bg-[#e7d6b8]/10" aria-hidden="true" />
+
+          {/* Graphics Quality Selector */}
+          <div>
+            <p className="text-[11px] font-medium text-[#b5a490] tracking-wide mb-2">
+              Качество графики
+            </p>
+            <div role="group" aria-label="Качество графики" className="grid grid-cols-3 gap-1.5">
+              {GRAPHICS_QUALITY_ORDER.map((mode) => {
+                const active = graphicsQuality === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onGraphicsQualityChange(mode)}
+                    className={`inline-flex items-center justify-center h-9 px-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#d6b062] ${
+                      active
+                        ? 'bg-[#3a2a1e] text-[#fbf0db] border border-[#d6b062]/50'
+                        : 'bg-[#221914] text-[#cfc0ae] hover:bg-[#2c211a] hover:text-[#f7efe2] border border-transparent'
+                    }`}
+                  >
+                    {GRAPHICS_QUALITY_LABELS[mode]}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Mobile Volume Control & Quick Collapse */}

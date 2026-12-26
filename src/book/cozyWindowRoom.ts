@@ -7,6 +7,7 @@ import {
   type CurtainSide,
 } from './curtainMath';
 import { resolvePublicAssetUrl } from './assetUrl';
+import { loadImageWithRecovery } from './imageLoader';
 import { createAmbientDustMotes } from './ambientDust';
 import { createExteriorCourtyardDiorama } from './exteriorDiorama';
 import { createRightSideWindow } from './rightWindowBackdrop';
@@ -26,6 +27,9 @@ import {
 } from './courtyardTrafficRig';
 import type { ScenePerformanceBudget } from './performanceProfile';
 import { createStudioBookshelfGarland } from './studioBookshelfGarland';
+import { createFestiveRoomGarlands } from './festiveGarlands';
+import type { GarlandPatternMode } from './bookshelfGarlandMath';
+import type { NapoleonReactionKind } from './windowNapoleonMath';
 
 export type RoomLightingMood = 'lamp' | 'daylight' | 'twilight';
 
@@ -35,12 +39,22 @@ export interface CozyWindowRoomRig {
   rightWindowHitProxy: THREE.Mesh;
   owlHitProxy: THREE.Mesh;
   moonHitProxy: THREE.Mesh;
+  santaHitProxy: THREE.Mesh;
+  napoleonHitProxy: THREE.Mesh;
+  bookshelfHitProxy: THREE.Mesh;
   update: (dt: number, elapsedSec: number, idleDt?: number) => void;
   setMood: (mood: RoomLightingMood) => void;
   setBloodMoon: (active: boolean) => void;
   setStudioMode: (active: boolean) => void;
   setReducedMotion: (reduced: boolean) => void;
   setMoonHovered: (hovered: boolean) => void;
+  setSantaHovered: (hovered: boolean) => void;
+  triggerSantaEasterEgg: () => { caption: string; clickCount: number };
+  isSantaVisible: () => boolean;
+  setNapoleonHovered: (hovered: boolean) => void;
+  triggerNapoleonEasterEgg: () => { kind: NapoleonReactionKind; caption: string };
+  setBookshelfHovered: (hovered: boolean) => void;
+  triggerBookshelfEasterEgg: () => { mode: GarlandPatternMode; label: string; bookIndex: number };
   setPixelRatio: (pixelRatio: number) => void;
   setWindowParallax: (nx: number, ny: number, lockWorldForRightWindow?: boolean) => void;
   setCurtainsClosed: (closed: boolean) => void;
@@ -159,9 +173,7 @@ function createWallpaperTextures(
   // Load the user's real wallpaper + painted fox photo and extract both:
   // 1) A seamless mirrored wallpaper tile from the clean margins of the photo
   // 2) The fox-in-black-star mural with soft feathered edges so it melts seamlessly into the wall
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
+  loadImageWithRecovery(WALLPAPER_MURAL_ASSET_URL, (img) => {
     const iw = img.naturalWidth || 1280;
     const ih = img.naturalHeight || 960;
 
@@ -244,8 +256,7 @@ function createWallpaperTextures(
     wallBumpMap.needsUpdate = true;
     muralMap.needsUpdate = true;
     onReady?.();
-  };
-  img.src = WALLPAPER_MURAL_ASSET_URL;
+  });
 
   return { wallMap, wallBumpMap, muralMap };
 }
@@ -1730,6 +1741,15 @@ export function createCozyWindowRoom(
   root.add(studioBookshelfGarland.root);
   disposables.push(...studioBookshelfGarland.disposables);
 
+  // 5c. Rich New Year evergreen garlands, satin baubles & multi-zone twinkling warm fairy lights
+  const festiveGarlands = createFestiveRoomGarlands({
+    warmGlowTex,
+    fairyWireMat,
+    compactMode: !enableSecondaryFillLights,
+  });
+  root.add(festiveGarlands.root);
+  disposables.push(...festiveGarlands.disposables);
+
   // 6. Cozy windowsill candle ensembles (layered pillar & amber-glass candles replacing the tiny mug)
   const sillTopY = windowSillY + 0.042;
   const amberJarMat = trackMat(
@@ -2125,12 +2145,14 @@ export function createCozyWindowRoom(
     courtyardTraffic.setMood(mood);
     ambientDust.setMood(mood);
     studioBookshelfGarland.setMood(mood);
+    festiveGarlands.setMood(mood);
     applyRoomAppearance();
   };
 
   const setBloodMoon = (active: boolean) => {
     bloodMoonActive = active && currentMood === 'twilight';
     studioBookshelfGarland.setBloodMoon(bloodMoonActive);
+    festiveGarlands.setBloodMoon(bloodMoonActive);
     applyRoomAppearance();
   };
 
@@ -2145,6 +2167,7 @@ export function createCozyWindowRoom(
     rightWindow.update(dt, elapsedSec);
     courtyardTraffic.update(dt, elapsedSec);
     studioBookshelfGarland.update(dt, elapsedSec);
+    festiveGarlands.update(elapsedSec);
 
     // Smooth spring animation whenever curtains are opening or closing
     const targetClose = curtainsClosed ? 1 : 0;
@@ -2186,12 +2209,26 @@ export function createCozyWindowRoom(
     rightWindowHitProxy: rightWindow.hitProxy,
     owlHitProxy: exteriorDiorama.owlHitProxy,
     moonHitProxy: exteriorDiorama.moonHitProxy,
+    santaHitProxy: exteriorDiorama.santaHitProxy,
+    napoleonHitProxy: unifiedPanorama.napoleonHitProxy,
+    bookshelfHitProxy: studioBookshelfGarland.hitProxy,
     update,
     setMood,
     setBloodMoon,
     setStudioMode: studioBookshelfGarland.setStudioMode,
-    setReducedMotion: studioBookshelfGarland.setReducedMotion,
+    setReducedMotion: (reduced: boolean) => {
+      studioBookshelfGarland.setReducedMotion(reduced);
+      festiveGarlands.setReducedMotion(reduced);
+      exteriorDiorama.setReducedMotion(reduced);
+    },
     setMoonHovered: exteriorDiorama.setMoonHovered,
+    setSantaHovered: exteriorDiorama.setSantaHovered,
+    triggerSantaEasterEgg: exteriorDiorama.triggerSantaEasterEgg,
+    isSantaVisible: exteriorDiorama.isSantaVisible,
+    setNapoleonHovered: unifiedPanorama.setNapoleonHovered,
+    triggerNapoleonEasterEgg: unifiedPanorama.triggerNapoleonEasterEgg,
+    setBookshelfHovered: studioBookshelfGarland.setHovered,
+    triggerBookshelfEasterEgg: studioBookshelfGarland.triggerEasterEgg,
     setPixelRatio: (dpr: number) => {
       ambientDust.setPixelRatio(dpr);
       exteriorDiorama.setPixelRatio(dpr);

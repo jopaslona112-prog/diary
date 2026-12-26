@@ -48,6 +48,15 @@ export const WEATHER_LABELS: Record<WeatherOverlayMode, string> = {
   rain: 'Дождь',
 };
 
+export const GRAPHICS_QUALITY_ORDER = ['auto', 'high', 'eco'] as const;
+export type GraphicsQualityOption = (typeof GRAPHICS_QUALITY_ORDER)[number];
+
+export const GRAPHICS_QUALITY_LABELS: Record<GraphicsQualityOption, string> = {
+  auto: 'Авто',
+  high: 'Высокое',
+  eco: 'Эконом',
+};
+
 /**
  * Toggles a dock popover while guaranteeing at most one popover is open at any time.
  */

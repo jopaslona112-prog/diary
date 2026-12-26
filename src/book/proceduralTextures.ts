@@ -3,6 +3,7 @@ import type { PageFaceSpec } from './bookData';
 import { wrapTextParagraphs } from './customContent';
 import { compositeQuadOverlay, sharpenRgbaPixels, warpQuadPixels } from './perspectiveWarp';
 import { computeAdaptiveCollageFrame, computeFullPagePlacement } from './photoLayout';
+import { loadImageWithRecovery } from './imageLoader';
 
 const PAGE_CANVAS_W = 1024;
 const PAGE_CANVAS_H = 1384;
@@ -859,9 +860,7 @@ export function createFaceTexture(
     drawSpineShadow(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, spec.spineSide, 0.24);
     texture.needsUpdate = true;
 
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
+    const renderLoadedFullPhoto = (img: HTMLImageElement) => {
       if (spec.sourceQuad) {
         const quad = spec.sourceQuad;
         const overlaySpec = spec.detailOverlay;
@@ -882,65 +881,88 @@ export function createFaceTexture(
         };
 
         const runWarp = (detailImg?: HTMLImageElement | null) => {
-          const srcCanvas = document.createElement('canvas');
-          srcCanvas.width = img.naturalWidth;
-          srcCanvas.height = img.naturalHeight;
-          const srcCtx = srcCanvas.getContext('2d')!;
-          srcCtx.drawImage(img, 0, 0);
-          const srcData = srcCtx.getImageData(0, 0, img.naturalWidth, img.naturalHeight).data;
+          try {
+            const srcCanvas = document.createElement('canvas');
+            srcCanvas.width = img.naturalWidth;
+            srcCanvas.height = img.naturalHeight;
+            const srcCtx = srcCanvas.getContext('2d');
+            if (!srcCtx) throw new Error('Unable to acquire 2D context for source quad warp');
+            srcCtx.drawImage(img, 0, 0);
+            const srcData = srcCtx.getImageData(0, 0, img.naturalWidth, img.naturalHeight).data;
 
-          const basePixels = new Uint8ClampedArray(PAGE_CANVAS_W * PAGE_CANVAS_H * 4);
-          warpQuadPixels(
-            srcData,
-            img.naturalWidth,
-            img.naturalHeight,
-            quad,
-            basePixels,
-            PAGE_CANVAS_W,
-            PAGE_CANVAS_H,
-          );
-
-          if (overlaySpec && detailImg && detailImg.naturalWidth > 0 && detailImg.naturalHeight > 0) {
-            const dCanvas = document.createElement('canvas');
-            dCanvas.width = detailImg.naturalWidth;
-            dCanvas.height = detailImg.naturalHeight;
-            const dCtx = dCanvas.getContext('2d')!;
-            dCtx.drawImage(detailImg, 0, 0);
-            const detailData = dCtx.getImageData(
-              0,
-              0,
-              detailImg.naturalWidth,
-              detailImg.naturalHeight,
-            ).data;
-
-            compositeQuadOverlay(
-              detailData,
-              detailImg.naturalWidth,
-              detailImg.naturalHeight,
-              overlaySpec.sourceQuad,
+            const basePixels = new Uint8ClampedArray(PAGE_CANVAS_W * PAGE_CANVAS_H * 4);
+            warpQuadPixels(
+              srcData,
+              img.naturalWidth,
+              img.naturalHeight,
+              quad,
               basePixels,
               PAGE_CANVAS_W,
               PAGE_CANVAS_H,
-              overlaySpec.featherPx ?? 52,
             );
-            commitWarpedBuffer(basePixels, 0.36);
-          } else {
+
+            if (overlaySpec && detailImg && detailImg.naturalWidth > 0 && detailImg.naturalHeight > 0) {
+              const dCanvas = document.createElement('canvas');
+              dCanvas.width = detailImg.naturalWidth;
+              dCanvas.height = detailImg.naturalHeight;
+              const dCtx = dCanvas.getContext('2d');
+              if (dCtx) {
+                dCtx.drawImage(detailImg, 0, 0);
+                const detailData = dCtx.getImageData(
+                  0,
+                  0,
+                  detailImg.naturalWidth,
+                  detailImg.naturalHeight,
+                ).data;
+
+                compositeQuadOverlay(
+                  detailData,
+                  detailImg.naturalWidth,
+                  detailImg.naturalHeight,
+                  overlaySpec.sourceQuad,
+                  basePixels,
+                  PAGE_CANVAS_W,
+                  PAGE_CANVAS_H,
+                  overlaySpec.featherPx ?? 52,
+                );
+                commitWarpedBuffer(basePixels, 0.36);
+                return;
+              }
+            }
             commitWarpedBuffer(basePixels, 0.44);
+          } catch {
+            // Safe fallback if pixel readback fails: crop directly from source quad bounding box
+            const minX = Math.max(0, Math.min(quad.topLeft.x, quad.bottomLeft.x)) * img.naturalWidth;
+            const maxX = Math.min(1, Math.max(quad.topRight.x, quad.bottomRight.x)) * img.naturalWidth;
+            const minY = Math.max(0, Math.min(quad.topLeft.y, quad.topRight.y)) * img.naturalHeight;
+            const maxY = Math.min(1, Math.max(quad.bottomLeft.y, quad.bottomRight.y)) * img.naturalHeight;
+            ctx.drawImage(
+              img,
+              minX,
+              minY,
+              Math.max(1, maxX - minX),
+              Math.max(1, maxY - minY),
+              0,
+              0,
+              PAGE_CANVAS_W,
+              PAGE_CANVAS_H,
+            );
+            drawSpineShadow(ctx, PAGE_CANVAS_W, PAGE_CANVAS_H, spec.spineSide, 0.32);
+            texture.needsUpdate = true;
+            onTextureUpdated();
           }
         };
 
+        // Paint the base warped photo immediately so the spread never stalls waiting on detailOverlay
+        runWarp(null);
         if (overlaySpec) {
-          const detailImg = new Image();
-          detailImg.crossOrigin = 'anonymous';
-          detailImg.onload = () => {
-            window.setTimeout(() => runWarp(detailImg), 16);
-          };
-          detailImg.onerror = () => {
-            window.setTimeout(() => runWarp(null), 16);
-          };
-          detailImg.src = overlaySpec.imageUrl;
-        } else {
-          window.setTimeout(() => runWarp(null), 16);
+          loadImageWithRecovery(
+            overlaySpec.imageUrl,
+            (detailImg) => {
+              window.setTimeout(() => runWarp(detailImg), 16);
+            },
+            { priority: 'low' },
+          );
         }
         return;
       }
@@ -1036,7 +1058,14 @@ export function createFaceTexture(
       texture.needsUpdate = true;
       onTextureUpdated();
     };
-    img.src = spec.imageUrl;
+
+    loadImageWithRecovery(
+      spec.imageUrl,
+      (img) => {
+        renderLoadedFullPhoto(img);
+      },
+      { priority: 'high' },
+    );
     return texture;
   }
 
@@ -1227,13 +1256,14 @@ export function createFaceTexture(
 
     paintCollage();
 
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      paintCollage(img);
-      onTextureUpdated();
-    };
-    img.src = spec.imageUrl;
+    loadImageWithRecovery(
+      spec.imageUrl,
+      (img) => {
+        paintCollage(img);
+        onTextureUpdated();
+      },
+      { priority: 'high' },
+    );
     return texture;
   }
 

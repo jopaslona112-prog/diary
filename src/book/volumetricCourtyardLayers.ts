@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { loadImageWithRecovery } from './imageLoader';
 import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 import type { HarmonizedExteriorMood } from './windowHarmonyMath';
 import {
@@ -75,9 +76,7 @@ function createChromaKeyCutoutTexture(
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
 
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
+  loadImageWithRecovery(url, (img) => {
     const srcW = img.naturalWidth || img.width;
     const srcH = img.naturalHeight || img.height;
     const srcCropY = Math.round(srcH * Math.max(0, Math.min(0.6, cropTopFrac)));
@@ -119,8 +118,7 @@ function createChromaKeyCutoutTexture(
     texture.dispose();
     texture.needsUpdate = true;
     onReady?.();
-  };
-  img.src = url;
+  });
 
   return texture;
 }

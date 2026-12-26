@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { loadImageWithRecovery } from './imageLoader';
 import {
   COURTYARD_CAR_PAINTS,
   COURTYARD_CAR_STYLES,
@@ -229,9 +230,7 @@ function createWinterSnowRoadTextures(
   roughnessMap.anisotropy = Math.min(anisotropy, 4);
 
   // Upgrade seamlessly with the Nano Banana 3 photorealistic snow-packed Russian winter road texture
-  const roadImg = new Image();
-  roadImg.crossOrigin = 'anonymous';
-  roadImg.onload = () => {
+  loadImageWithRecovery(NANO_SNOW_ROAD_URL, (roadImg) => {
     const rw = w;
     const rh = h;
     const halfH = rh >> 1;
@@ -307,8 +306,7 @@ function createWinterSnowRoadTextures(
     bumpMap.needsUpdate = true;
     roughnessMap.needsUpdate = true;
     onTextureReady?.();
-  };
-  roadImg.src = NANO_SNOW_ROAD_URL;
+  });
 
   return { colorMap, bumpMap, roughnessMap };
 }

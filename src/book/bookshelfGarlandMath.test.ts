@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeBookshelfPerimeterGarlandSpec,
+  cycleBookshelfGarlandMode,
+  evaluateBookPullOffset,
   evaluateGarlandBulbTwinkle,
+  GARLAND_PATTERN_ORDER,
   generateBookshelfBooks,
+  getGarlandPatternLabel,
   projectPointInStudioView,
   STUDIO_BOOKSHELF_PLACEMENT,
   validateBookshelfClearance,
@@ -161,4 +165,52 @@ test('evaluateGarlandBulbTwinkle animates bulbs independently over time and hono
   });
   assert.equal(rm0.brightness, rm1.brightness);
   assert.equal(rm0.haloOpacity, rm1.haloOpacity);
+});
+
+test('bookshelf Easter egg cycles garland modes, labels, pulseBoost, and secret book pull curve', () => {
+  assert.equal(GARLAND_PATTERN_ORDER.length, 4);
+  let mode = GARLAND_PATTERN_ORDER[0];
+  const seen = new Set<string>([mode]);
+  for (let i = 0; i < GARLAND_PATTERN_ORDER.length - 1; i++) {
+    mode = cycleBookshelfGarlandMode(mode);
+    seen.add(mode);
+    assert.ok(getGarlandPatternLabel(mode).length > 3);
+  }
+  assert.equal(seen.size, 4);
+  assert.equal(cycleBookshelfGarlandMode(mode), GARLAND_PATTERN_ORDER[0]);
+
+  const spec = computeBookshelfPerimeterGarlandSpec(STUDIO_BOOKSHELF_PLACEMENT);
+  const bulb = spec.bulbs[3];
+  const normal = evaluateGarlandBulbTwinkle(bulb, 1.0, {
+    studioActive: true,
+    reducedMotion: false,
+    mood: 'lamp',
+    bloodMoon: false,
+    patternMode: 'golden-wave',
+    pulseBoost: 0,
+  });
+  const boosted = evaluateGarlandBulbTwinkle(bulb, 1.0, {
+    studioActive: true,
+    reducedMotion: false,
+    mood: 'lamp',
+    bloodMoon: false,
+    patternMode: 'golden-wave',
+    pulseBoost: 0.6,
+  });
+  assert.ok(boosted.brightness > normal.brightness);
+
+  const star = evaluateGarlandBulbTwinkle(bulb, 1.0, {
+    studioActive: true,
+    reducedMotion: false,
+    mood: 'lamp',
+    bloodMoon: false,
+    patternMode: 'starlight',
+  });
+  assert.ok(Number.isFinite(star.brightness) && star.brightness > 0);
+
+  // Secret book pull starts at 0, pulls out smoothly, and returns to 0
+  assert.equal(evaluateBookPullOffset(-0.1, 1.4), 0);
+  const midPull = evaluateBookPullOffset(0.55, 1.4);
+  assert.ok(midPull > 0.05, `Expected noticeable forward book pull, got ${midPull}`);
+  assert.equal(evaluateBookPullOffset(1.45, 1.4), 0);
 });

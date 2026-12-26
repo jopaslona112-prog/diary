@@ -1,11 +1,15 @@
 import * as THREE from 'three';
 import {
   computeBookshelfPerimeterGarlandSpec,
+  cycleBookshelfGarlandMode,
+  evaluateBookPullOffset,
   evaluateGarlandBulbTwinkle,
   generateBookshelfBooks,
+  getGarlandPatternLabel,
   STUDIO_BOOKSHELF_PLACEMENT,
   type GarlandEdgeId,
   type GarlandLightingMood,
+  type GarlandPatternMode,
   type StudioBookshelfPlacement,
 } from './bookshelfGarlandMath';
 
@@ -22,11 +26,14 @@ export interface StudioBookshelfGarlandOptions {
 
 export interface StudioBookshelfGarlandRig {
   root: THREE.Group;
+  hitProxy: THREE.Mesh;
   update: (dt: number, elapsedSec: number) => void;
   setMood: (mood: GarlandLightingMood) => void;
   setBloodMoon: (active: boolean) => void;
   setStudioMode: (active: boolean) => void;
   setReducedMotion: (reduced: boolean) => void;
+  setHovered: (hovered: boolean) => void;
+  triggerEasterEgg: () => { mode: GarlandPatternMode; label: string; bookIndex: number };
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -38,10 +45,11 @@ const _scale = new THREE.Vector3();
 const _bulbColor = new THREE.Color();
 const _haloColor = new THREE.Color();
 
-// Palette anchor colors for warm fairy-light temperature & Blood Moon shift
+// Palette anchor colors for warm fairy-light temperature, winter starlight & Blood Moon shift
 const COLOR_HONEY_AMBER = new THREE.Color(0xffa43c);
 const COLOR_WARM_GOLD = new THREE.Color(0xffd078);
 const COLOR_CHAMPAGNE = new THREE.Color(0xfff4d4);
+const COLOR_WINTER_STAR = new THREE.Color(0xdcebff);
 const COLOR_BLOOD_EMBER = new THREE.Color(0xff6b3d);
 const COLOR_BLOOD_GOLD = new THREE.Color(0xffb86c);
 
@@ -266,12 +274,25 @@ export function createStudioBookshelfGarland(
   booksGroup.position.set(centerX, shelfFloorY, centerZ + 0.01);
   root.add(booksGroup);
 
+  const interactiveBooks: Array<{
+    node: THREE.Group;
+    baseZ: number;
+    baseTiltZ: number;
+    horizontal: boolean;
+  }> = [];
+
   for (const b of bookSpecs) {
     const bookNode = new THREE.Group();
     bookNode.position.set(b.localX, b.localY, b.localZ);
     if (b.tiltZ !== 0) {
       bookNode.rotation.z = b.tiltZ;
     }
+    interactiveBooks.push({
+      node: bookNode,
+      baseZ: b.localZ,
+      baseTiltZ: b.tiltZ,
+      horizontal: b.horizontal,
+    });
 
     const coverMat = getBookMat(b.coverHex);
 
@@ -368,6 +389,7 @@ export function createStudioBookshelfGarland(
   const stemGeo = trackGeo(new THREE.CylinderGeometry(0.003, 0.004, 0.16, 6));
   const leafGeo = trackGeo(new THREE.SphereGeometry(0.014, 7, 6));
   leafGeo.scale(1.0, 0.45, 0.72);
+  const sprigNodes: Array<{ node: THREE.Group; baseTiltZ: number; baseTiltX: number }> = [];
   for (const [tiltZ, tiltX, hOff] of [
     [-0.18, 0.08, 0.0],
     [0.24, -0.06, 0.02],
@@ -386,6 +408,7 @@ export function createStudioBookshelfGarland(
       sprig.add(leaf);
     }
     booksGroup.add(sprig);
+    sprigNodes.push({ node: sprig, baseTiltZ: tiltZ, baseTiltX: tiltX });
   }
 
   // 8. Animated Twinkling Perimeter Fairy-Light Garlands wrapping all 4 edges of the bookshelf
@@ -479,14 +502,43 @@ export function createStudioBookshelfGarland(
     root.add(shelfGlowLight);
   }
 
+  // Invisible hit proxy covering the bookshelf & perimeter garlands for effortless clicking
+  const hitGeo = trackGeo(
+    new THREE.BoxGeometry(width + 0.18, height + 0.14, depth + 0.16),
+  );
+  const hitMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+    }),
+  );
+  const hitProxy = new THREE.Mesh(hitGeo, hitMat);
+  hitProxy.name = 'StudioBookshelfHitProxy';
+  hitProxy.position.set(centerX, centerY, centerZ + 0.04);
+  root.add(hitProxy);
+
   let currentMood: GarlandLightingMood = 'lamp';
   let bloodMoonActive = false;
   let studioModeActive = initialStudioMode;
   let reducedMotionActive = initialReducedMotion;
-  let lastAppliedElapsed = -1;
+  let patternMode: GarlandPatternMode = 'cozy-twinkle';
+  let hovered = false;
+  let lastAppliedElapsed = 0;
+  let activeBookIdx = -1;
+  let activeBookStartSec = -10;
+  const bookPullDurationSec = 1.25;
+  let clickPulseStartSec = -10;
+  let clickCounter = 0;
 
   const applyGarlandFrame = (elapsedSec: number) => {
     const isBloodMoon = bloodMoonActive && currentMood === 'twilight';
+    const sinceClick = elapsedSec - clickPulseStartSec;
+    const clickBoost =
+      sinceClick >= 0 && sinceClick < 0.9 ? Math.sin((sinceClick / 0.9) * Math.PI) * 0.48 : 0;
+    const pulseBoost = (hovered ? 0.16 : 0) + clickBoost;
+
     let brightnessSum = 0;
 
     for (let i = 0; i < bulbCount; i++) {
@@ -496,6 +548,8 @@ export function createStudioBookshelfGarland(
         reducedMotion: reducedMotionActive,
         mood: currentMood,
         bloodMoon: isBloodMoon,
+        patternMode,
+        pulseBoost,
       });
 
       brightnessSum += sample.brightness;
@@ -507,10 +561,13 @@ export function createStudioBookshelfGarland(
       _mat4.compose(_pos, _quat, _scale);
       bulbInstanced.setMatrixAt(i, _mat4);
 
-      // Blend rich honey amber -> warm gold -> bright champagne ivory at sparkle crests
+      // Blend rich honey amber -> warm gold -> bright champagne/winter starlight at sparkle crests
       if (isBloodMoon) {
         _bulbColor.copy(COLOR_BLOOD_EMBER).lerp(COLOR_BLOOD_GOLD, sample.sparkleMix);
         _haloColor.copy(COLOR_BLOOD_EMBER).lerp(COLOR_WARM_GOLD, sample.sparkleMix * 0.72);
+      } else if (patternMode === 'starlight') {
+        _bulbColor.copy(COLOR_WARM_GOLD).lerp(COLOR_WINTER_STAR, sample.sparkleMix * 0.85);
+        _haloColor.copy(COLOR_CHAMPAGNE).lerp(COLOR_WINTER_STAR, sample.sparkleMix * 0.78);
       } else {
         _bulbColor.copy(COLOR_HONEY_AMBER).lerp(COLOR_WARM_GOLD, 0.45 + b.colorTemp * 0.35);
         _bulbColor.lerp(COLOR_CHAMPAGNE, sample.sparkleMix * 0.72);
@@ -518,7 +575,7 @@ export function createStudioBookshelfGarland(
       }
 
       // Modulate bulb brightness cleanly across cozy amber dim -> crisp champagne sparkle
-      const lum = Math.max(0.30, Math.min(1.48, 0.30 + sample.brightness * 0.76));
+      const lum = Math.max(0.30, Math.min(1.52, 0.30 + sample.brightness * 0.76));
       _bulbColor.multiplyScalar(lum);
       bulbInstanced.setColorAt(i, _bulbColor);
 
@@ -535,11 +592,38 @@ export function createStudioBookshelfGarland(
       bulbInstanced.instanceColor.needsUpdate = true;
     }
 
+    // Animate secret clicked book pull-out & delicate eucalyptus vase sprig sway
+    const bookElapsed = elapsedSec - activeBookStartSec;
+    const pullZ = evaluateBookPullOffset(bookElapsed, bookPullDurationSec);
+    for (let i = 0; i < interactiveBooks.length; i++) {
+      const entry = interactiveBooks[i];
+      if (i === activeBookIdx && pullZ > 0) {
+        entry.node.position.z = entry.baseZ + pullZ;
+        entry.node.rotation.z = entry.baseTiltZ + (entry.horizontal ? 0 : pullZ * 0.55);
+      } else {
+        entry.node.position.z = entry.baseZ;
+        entry.node.rotation.z = entry.baseTiltZ;
+      }
+    }
+
+    const swayAmp =
+      bookElapsed >= 0 && bookElapsed < bookPullDurationSec
+        ? Math.sin((bookElapsed / bookPullDurationSec) * Math.PI) *
+          Math.sin(bookElapsed * 15) *
+          0.11
+        : 0;
+    for (let i = 0; i < sprigNodes.length; i++) {
+      const s = sprigNodes[i];
+      s.node.rotation.z = s.baseTiltZ + swayAmp * (i === 0 ? 1 : -0.85);
+    }
+
     if (shelfGlowLight) {
       const avgBrightness = brightnessSum / Math.max(1, bulbCount);
       const moodFactor =
         currentMood === 'daylight' ? 0.36 : currentMood === 'twilight' ? 1.12 : 0.92;
-      shelfGlowLight.color.setHex(isBloodMoon ? 0xff7c4c : 0xffb85e);
+      shelfGlowLight.color.setHex(
+        isBloodMoon ? 0xff7c4c : patternMode === 'starlight' ? 0xe8e8ff : 0xffb85e,
+      );
       shelfGlowLight.intensity = avgBrightness * moodFactor * (studioModeActive ? 0.82 : 0.45);
     }
 
@@ -550,10 +634,31 @@ export function createStudioBookshelfGarland(
   applyGarlandFrame(0);
   bulbInstanced.computeBoundingSphere();
 
+  const triggerEasterEgg = (): { mode: GarlandPatternMode; label: string; bookIndex: number } => {
+    patternMode = cycleBookshelfGarlandMode(patternMode);
+    clickPulseStartSec = lastAppliedElapsed;
+    const uprightIndices = interactiveBooks
+      .map((entry, idx) => (entry.horizontal ? -1 : idx))
+      .filter((idx) => idx >= 0);
+    activeBookIdx =
+      uprightIndices.length > 0
+        ? uprightIndices[(clickCounter * 3 + 2) % uprightIndices.length]
+        : 0;
+    activeBookStartSec = lastAppliedElapsed;
+    clickCounter += 1;
+    applyGarlandFrame(lastAppliedElapsed);
+    return {
+      mode: patternMode,
+      label: getGarlandPatternLabel(patternMode),
+      bookIndex: activeBookIdx,
+    };
+  };
+
   return {
     root,
+    hitProxy,
     update: (_dt: number, elapsedSec: number) => {
-      if (reducedMotionActive && lastAppliedElapsed >= 0) {
+      if (reducedMotionActive && elapsedSec - clickPulseStartSec > bookPullDurationSec && lastAppliedElapsed > 0) {
         return;
       }
       applyGarlandFrame(elapsedSec);
@@ -579,6 +684,12 @@ export function createStudioBookshelfGarland(
       reducedMotionActive = reduced;
       applyGarlandFrame(Math.max(0, lastAppliedElapsed));
     },
+    setHovered: (nextHovered: boolean) => {
+      if (hovered === nextHovered) return;
+      hovered = nextHovered;
+      applyGarlandFrame(Math.max(0, lastAppliedElapsed));
+    },
+    triggerEasterEgg,
     disposables,
   };
 }

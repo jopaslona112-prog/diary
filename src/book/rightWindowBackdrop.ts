@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { resolvePublicAssetUrl } from './assetUrl';
+import { loadImageWithRecovery } from './imageLoader';
 import {
   evaluateRightVistaCurveX,
   RIGHT_WINDOW_BOUNDS,
@@ -115,9 +116,7 @@ function createBloodMoonRightShadeTexture(
   texture.wrapS = THREE.ClampToEdgeWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
 
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
+  loadImageWithRecovery(BLOOD_MOON_RIGHT_SHADE_URL, (img) => {
     paintBackdrop();
 
     const topPad = Math.round(h * RIGHT_WINDOW_SHADE_LAYOUT.topSafePaddingRatio);
@@ -176,8 +175,7 @@ function createBloodMoonRightShadeTexture(
 
     texture.needsUpdate = true;
     onReady?.();
-  };
-  img.src = BLOOD_MOON_RIGHT_SHADE_URL;
+  }, { priority: 'low' });
 
   return texture;
 }
@@ -315,14 +313,11 @@ function createRightWindowVistaProcessor(
     texture.needsUpdate = true;
   };
 
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
+  loadImageWithRecovery(RIGHT_VISTA_ASSET_URL, (img) => {
     loadedImg = img;
     renderGradedVista(currentMood);
     onReady?.();
-  };
-  img.src = RIGHT_VISTA_ASSET_URL;
+  });
 
   return {
     texture,

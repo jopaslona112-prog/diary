@@ -1,4 +1,7 @@
 export type PerformanceTier = 'software' | 'mobile' | 'desktop';
+export type GraphicsQualityMode = 'auto' | 'high' | 'eco';
+
+const GRAPHICS_QUALITY_STORAGE_KEY = 'diary-graphics-quality';
 
 export interface PerformanceDetectionInput {
   isSoftwareGl: boolean;
@@ -49,16 +52,22 @@ export function detectPerformanceTier(input: PerformanceDetectionInput): Perform
   const minDim = Math.min(input.viewportWidth, input.viewportHeight);
   const maxDim = Math.max(input.viewportWidth, input.viewportHeight);
   const uaMobile = Boolean(input.userAgent && MOBILE_UA_RE.test(input.userAgent));
+  // Only primary coarse-pointer (phone/tablet) devices count as handhelds; narrow
+  // desktop split-screen panes and fine-pointer touch laptops still have desktop GPUs
+  // and must keep MSAA antialiasing and full-resolution textures.
   const touchHandheld =
-    (input.hasCoarsePointer || input.maxTouchPoints > 0) && (minDim <= 900 || maxDim <= 1180);
+    input.hasCoarsePointer && (minDim <= 900 || maxDim <= 1180);
   const lowEndHardware =
-    (typeof input.deviceMemoryGb === 'number' && input.deviceMemoryGb > 0 && input.deviceMemoryGb <= 4) ||
+    (typeof input.deviceMemoryGb === 'number' && input.deviceMemoryGb > 0 && input.deviceMemoryGb <= 2) ||
     (typeof input.hardwareConcurrency === 'number' &&
       input.hardwareConcurrency > 0 &&
-      input.hardwareConcurrency <= 4 &&
-      (input.hasCoarsePointer || minDim <= 900));
+      input.hardwareConcurrency <= 2) ||
+    (input.hasCoarsePointer &&
+      typeof input.deviceMemoryGb === 'number' &&
+      input.deviceMemoryGb > 0 &&
+      input.deviceMemoryGb <= 4);
 
-  if (uaMobile || touchHandheld || lowEndHardware || minDim <= 640) {
+  if (uaMobile || touchHandheld || lowEndHardware) {
     return 'mobile';
   }
 
@@ -150,7 +159,7 @@ export function computePerformanceBudget(
     enableTroySpotShadow: true,
     troyShadowMapSize: 1024,
     enableDetailedPropShadows: true,
-    maxAnisotropy: Math.min(safeAniso, 8),
+    maxAnisotropy: Math.min(safeAniso, 16),
     useLightPanoramaShader: false,
     useCompactPanoramaResolution: false,
     chromaKeyMaxDim: 1024,
@@ -199,4 +208,65 @@ export function resolveBrowserPerformanceBudget(
   });
 
   return computePerformanceBudget(tier, dpr, maxHardwareAnisotropy);
+}
+
+/**
+ * Loads the persisted graphics quality preference ('auto' | 'high' | 'eco') safely.
+ */
+export function loadSavedGraphicsQuality(): GraphicsQualityMode {
+  if (typeof window === 'undefined') return 'auto';
+  try {
+    const raw = window.localStorage.getItem(GRAPHICS_QUALITY_STORAGE_KEY);
+    if (raw === 'high' || raw === 'eco' || raw === 'auto') {
+      return raw;
+    }
+  } catch {
+    // Ignore sandboxed storage restrictions
+  }
+  return 'auto';
+}
+
+/**
+ * Persists the user's graphics quality choice across sessions.
+ */
+export function saveGraphicsQuality(mode: GraphicsQualityMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GRAPHICS_QUALITY_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
+}
+
+/**
+ * Resolves the effective WebGL quality budget from the detected hardware tier and the
+ * user's explicit quality preference ('auto' | 'high' | 'eco').
+ * Software WebGL (headless/SwiftShader) always stays on the safe software budget.
+ */
+export function resolveGraphicsQualityBudget(
+  qualityMode: GraphicsQualityMode,
+  detectedTier: PerformanceTier,
+  devicePixelRatio: number = 1,
+  maxHardwareAnisotropy: number = 8,
+): ScenePerformanceBudget {
+  if (detectedTier === 'software') {
+    return computePerformanceBudget('software', devicePixelRatio, maxHardwareAnisotropy);
+  }
+
+  if (qualityMode === 'high') {
+    return computePerformanceBudget('desktop', devicePixelRatio, maxHardwareAnisotropy);
+  }
+
+  if (qualityMode === 'eco') {
+    const ecoBase = computePerformanceBudget('mobile', Math.min(devicePixelRatio, 1.0), maxHardwareAnisotropy);
+    return {
+      ...ecoBase,
+      pixelRatio: 1,
+      enableShadows: false,
+      enableTroySpotShadow: false,
+      enableDetailedPropShadows: false,
+    };
+  }
+
+  return computePerformanceBudget(detectedTier, devicePixelRatio, maxHardwareAnisotropy);
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { loadImageWithRecovery } from './imageLoader';
 import { WINDOW_ROOM_BOUNDS } from './snowMath';
 import {
   evaluateHarmonizedBackVistaPixel,
@@ -24,6 +25,7 @@ import {
 import { createTwilightMoonRig } from './twilightMoon';
 import { BLOOD_MOON_SCENE_PALETTE } from './twilightMoonMath';
 import { createTwilightStarsRig } from './twilightStars';
+import { createTwilightSantaRig } from './twilightSanta';
 import { createWindowParallaxMaterial } from './windowParallaxShader';
 
 export type ExteriorLightingMood = HarmonizedExteriorMood;
@@ -32,9 +34,14 @@ export interface ExteriorDioramaRig {
   group: THREE.Group;
   owlHitProxy: THREE.Mesh;
   moonHitProxy: THREE.Mesh;
+  santaHitProxy: THREE.Mesh;
   setMood: (mood: ExteriorLightingMood) => void;
   setBloodMoon: (active: boolean) => void;
   setMoonHovered: (hovered: boolean) => void;
+  setSantaHovered: (hovered: boolean) => void;
+  setReducedMotion: (reduced: boolean) => void;
+  triggerSantaEasterEgg: () => { caption: string; clickCount: number };
+  isSantaVisible: () => boolean;
   setPixelRatio: (pixelRatio: number) => void;
   setParallaxShift: (nx: number, ny: number) => void;
   update: (elapsedSec: number, dt?: number, idleDt?: number) => void;
@@ -345,14 +352,11 @@ function createFeatheredVistaTexture(
     texture.needsUpdate = true;
   };
 
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
+  loadImageWithRecovery(WINTER_VISTA_ASSET_URL, (img) => {
     loadedImg = img;
     renderFeathered(currentMood);
     onReady?.();
-  };
-  img.src = WINTER_VISTA_ASSET_URL;
+  });
 
   return {
     texture,
@@ -927,6 +931,11 @@ export function createExteriorCourtyardDiorama(
   group.add(twilightStars.points);
   disposables.push(...twilightStars.disposables);
 
+  // Flying Santa Claus & 4-reindeer sleigh gliding across the starry twilight sky near the Full Moon
+  const twilightSanta = createTwilightSantaRig(anisotropy);
+  group.add(twilightSanta.group);
+  disposables.push(...twilightSanta.disposables);
+
   // 4b. Continuous lush sculpted 3D under-window snowbank terrace cascading smoothly from directly
   // beneath our exterior window ledge out into the snowy courtyard (completely screens any awkward
   // lower ground/road edge or dark gap when looking downward through the window from inside)
@@ -1124,6 +1133,8 @@ export function createExteriorCourtyardDiorama(
     twilightMoon.setBloodMoon(isBlood);
     twilightStars.setTwilightActive(mood === 'twilight');
     twilightStars.setBloodMoon(isBlood);
+    twilightSanta.setTwilightActive(mood === 'twilight');
+    twilightSanta.setBloodMoon(isBlood);
   };
 
   const setMood = (mood: ExteriorLightingMood) => {
@@ -1164,6 +1175,8 @@ export function createExteriorCourtyardDiorama(
     twilightMoon.update(dt, elapsedSec);
     // Advance custom-shader twinkling twilight starfield pulsation & fade
     twilightStars.update(dt, elapsedSec);
+    // Advance flying Santa Claus & reindeer sleigh + shimmering golden stardust trail
+    twilightSanta.update(dt, elapsedSec);
   };
 
   const leftSpruceBaseX = leftSpruce.position.x;
@@ -1183,9 +1196,14 @@ export function createExteriorCourtyardDiorama(
     group,
     owlHitProxy: twilightOwl.hitProxy,
     moonHitProxy: twilightMoon.hitProxy,
+    santaHitProxy: twilightSanta.hitProxy,
     setMood,
     setBloodMoon,
     setMoonHovered: twilightMoon.setHovered,
+    setSantaHovered: twilightSanta.setHovered,
+    setReducedMotion: twilightSanta.setReducedMotion,
+    triggerSantaEasterEgg: twilightSanta.triggerEasterEgg,
+    isSantaVisible: twilightSanta.isVisibleNow,
     setPixelRatio: twilightStars.setPixelRatio,
     setParallaxShift,
     update,

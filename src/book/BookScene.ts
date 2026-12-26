@@ -44,7 +44,12 @@ import {
 } from './cameraTouchMath';
 import { RIGHT_WINDOW_BOUNDS } from './rightWindowMath';
 import {
+  loadSavedGraphicsQuality,
   resolveBrowserPerformanceBudget,
+  resolveGraphicsQualityBudget,
+  saveGraphicsQuality,
+  type GraphicsQualityMode,
+  type PerformanceTier,
   type ScenePerformanceBudget,
 } from './performanceProfile';
 import { WINDOW_ROOM_BOUNDS } from './snowMath';
@@ -157,6 +162,7 @@ export type {
   CinemaTrackVariant,
   DeskGardenState,
   GardenSlotIndex,
+  GraphicsQualityMode,
   LivingAudioSourceMode,
   LivingSpreadProfile,
   OrnamentKind,
@@ -217,6 +223,11 @@ export interface BookSceneCallbacks {
   ) => void;
   onWindowBirdFloorDishCare?: (action: 'feed' | 'groom') => void;
   onCourtyardTrafficChange?: (snapshot: CourtyardTrafficSnapshot) => void;
+  onRoomEasterEgg?: (event: {
+    source: 'napoleon' | 'bookshelf' | 'santa';
+    caption: string;
+    detail: string;
+  }) => void;
   onWebGLContextLost?: (lost: boolean) => void;
 }
 
@@ -428,6 +439,9 @@ export class BookScene {
   private container: HTMLElement;
   private callbacks: BookSceneCallbacks;
   private isSoftwareGl: boolean;
+  private detectedTier: PerformanceTier = 'desktop';
+  private graphicsQualityMode: GraphicsQualityMode = 'auto';
+  private maxHardwareAnisotropy = 8;
   private perfBudget!: ScenePerformanceBudget;
 
   private renderer: THREE.WebGLRenderer;
@@ -527,6 +541,9 @@ export class BookScene {
   private hoveringRightWindow = false;
   private hoveringOwl = false;
   private hoveringMoon = false;
+  private hoveringSanta = false;
+  private hoveringNapoleon = false;
+  private hoveringBookshelf = false;
   private hoveringSpotify = false;
   private hoveringVinyl = false;
   private hoveringWindowBirdDirect = false;
@@ -550,6 +567,7 @@ export class BookScene {
 
   // Bound event listeners for clean teardown
   private boundResize: () => void;
+  private resizeObserver: ResizeObserver | null = null;
   private boundPointerDown: (e: PointerEvent) => void;
   private boundPointerUp: (e: PointerEvent) => void;
   private boundPointerCancel: (e: PointerEvent) => void;
@@ -600,17 +618,35 @@ export class BookScene {
 
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
-    const preBudget = resolveBrowserPerformanceBudget(this.isSoftwareGl, width, height, 8);
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    this.graphicsQualityMode = loadSavedGraphicsQuality();
+    const detectedPreBudget = resolveBrowserPerformanceBudget(this.isSoftwareGl, width, height, 8);
+    this.detectedTier = detectedPreBudget.tier;
+    const preBudget = resolveGraphicsQualityBudget(
+      this.graphicsQualityMode,
+      this.detectedTier,
+      dpr,
+      8,
+    );
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: preBudget.antialias,
-      powerPreference: 'high-performance',
-    });
-    this.perfBudget = resolveBrowserPerformanceBudget(
-      this.isSoftwareGl,
-      width,
-      height,
-      this.renderer.capabilities.getMaxAnisotropy(),
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: preBudget.antialias,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      });
+    }
+    this.maxHardwareAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.perfBudget = resolveGraphicsQualityBudget(
+      this.graphicsQualityMode,
+      this.detectedTier,
+      dpr,
+      this.maxHardwareAnisotropy,
     );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -752,6 +788,12 @@ export class BookScene {
     };
 
     window.addEventListener('resize', this.boundResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.handleResize();
+      });
+      this.resizeObserver.observe(this.container);
+    }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.boundVisibilityChange);
     }
@@ -2198,6 +2240,33 @@ export class BookScene {
     this.requestRender();
   }
 
+  public setGraphicsQuality(mode: GraphicsQualityMode): void {
+    if (this.disposed) return;
+    this.graphicsQualityMode = mode;
+    saveGraphicsQuality(mode);
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const nextBudget = resolveGraphicsQualityBudget(
+      mode,
+      this.detectedTier,
+      dpr,
+      this.maxHardwareAnisotropy,
+    );
+    this.perfBudget = nextBudget;
+    this.maxAnisotropy = nextBudget.maxAnisotropy;
+    this.renderer.setPixelRatio(nextBudget.pixelRatio);
+    this.windowRoomRig?.setPixelRatio(nextBudget.pixelRatio);
+    this.renderer.shadowMap.enabled = nextBudget.enableShadows;
+    if (this.keyLight) {
+      this.keyLight.castShadow = nextBudget.enableShadows;
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+    this.requestRender();
+  }
+
+  public getGraphicsQuality(): GraphicsQualityMode {
+    return this.graphicsQualityMode;
+  }
+
   public setWeatherOverlay(mode: WeatherOverlayMode): void {
     this.weatherRig?.setMode(mode);
     this.troyRig?.setWeather(mode);
@@ -2852,6 +2921,24 @@ export class BookScene {
         }
         return;
       }
+      // Clicking Santa Claus & reindeer flying across the twilight sky plays sleigh bells & golden stardust burst
+      if (
+        this.windowRoomRig &&
+        !this.windowRoomRig.isCurtainsClosed() &&
+        this.activeLightingMood === 'twilight' &&
+        this.windowRoomRig.isSantaVisible() &&
+        this.raycaster.intersectObject(this.windowRoomRig.santaHitProxy, false).length > 0
+      ) {
+        const res = this.windowRoomRig.triggerSantaEasterEgg();
+        this.audio.playSantaSleighBells();
+        this.callbacks.onRoomEasterEgg?.({
+          source: 'santa',
+          caption: res.caption,
+          detail: `flight-${res.clickCount}`,
+        });
+        this.requestRender();
+        return;
+      }
       // Clicking the twilight Full Moon toggles crimson Blood Moon mode & swaps the desk portrait
       if (
         this.windowRoomRig &&
@@ -2860,6 +2947,37 @@ export class BookScene {
         this.raycaster.intersectObject(this.windowRoomRig.moonHitProxy, false).length > 0
       ) {
         this.toggleBloodMoon();
+        return;
+      }
+      // Clicking the cardboard Napoleon in the illuminated 3rd-floor apartment window triggers an Easter egg
+      if (
+        this.windowRoomRig &&
+        !this.windowRoomRig.isCurtainsClosed() &&
+        this.raycaster.intersectObject(this.windowRoomRig.napoleonHitProxy, false).length > 0
+      ) {
+        const res = this.windowRoomRig.triggerNapoleonEasterEgg();
+        this.audio.playNapoleonEasterEgg(res.kind);
+        this.callbacks.onRoomEasterEgg?.({
+          source: 'napoleon',
+          caption: res.caption,
+          detail: res.kind,
+        });
+        this.requestRender();
+        return;
+      }
+      // Clicking the studio bookshelf cycles garland light patterns and nudges a secret book
+      if (
+        this.windowRoomRig &&
+        this.raycaster.intersectObject(this.windowRoomRig.bookshelfHitProxy, false).length > 0
+      ) {
+        const res = this.windowRoomRig.triggerBookshelfEasterEgg();
+        this.audio.playBookshelfEasterEgg(res.mode);
+        this.callbacks.onRoomEasterEgg?.({
+          source: 'bookshelf',
+          caption: `Книжная полка · ${res.label}`,
+          detail: res.mode,
+        });
+        this.requestRender();
         return;
       }
       // Clicking the right winter window either brings the Blood Moon picture to life
@@ -3003,20 +3121,11 @@ export class BookScene {
       return;
     }
 
-    // Smooth GPU Depth-Map POM parallax across BOTH windows + gentle physical head-shift on Window 2
-    if (!this.snowGlobeOpen) {
-      const pRect = this.renderer.domElement.getBoundingClientRect();
-      const nx = Math.max(-1, Math.min(1, ((e.clientX - pRect.left) / Math.max(pRect.width, 1)) * 2 - 1));
-      const ny = Math.max(-1, Math.min(1, -((e.clientY - pRect.top) / Math.max(pRect.height, 1)) * 2 + 1));
-      this.windowShaderParallaxTarget.x = nx;
-      this.windowShaderParallaxTarget.y = ny;
-
-      if (this.activeCameraPreset === 'window-right' && !this.userHasOrbited) {
-        this.rightWindowParallaxTarget.x = nx;
-        this.rightWindowParallaxTarget.y = ny;
-      }
-      this.requestRender();
-    }
+    // Exterior courtyard and windows stay stationary on mouse hover (no artificial house drift)
+    this.windowShaderParallaxTarget.x = 0;
+    this.windowShaderParallaxTarget.y = 0;
+    this.rightWindowParallaxTarget.x = 0;
+    this.rightWindowParallaxTarget.y = 0;
 
     const now = performance.now();
     if (now - this.lastHoverRaycast < this.perfBudget.pointerHoverThrottleMs) return;
@@ -3179,12 +3288,28 @@ export class BookScene {
       }
     }
 
+    const overSanta = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        !overOwl &&
+        hits.length === 0 &&
+        this.activeLightingMood === 'twilight' &&
+        this.windowRoomRig &&
+        !this.windowRoomRig.isCurtainsClosed() &&
+        this.windowRoomRig.isSantaVisible() &&
+        this.raycaster.intersectObject(this.windowRoomRig.santaHitProxy, false).length > 0,
+    );
+    this.windowRoomRig?.setSantaHovered(overSanta);
+
     const overMoon = Boolean(
       !overPlush &&
         !overFrame &&
         !overTroy &&
         !overCurtain &&
         !overOwl &&
+        !overSanta &&
         hits.length === 0 &&
         this.activeLightingMood === 'twilight' &&
         this.windowRoomRig &&
@@ -3258,6 +3383,38 @@ export class BookScene {
       }
     }
 
+    const overNapoleon = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        !overOwl &&
+        !overMoon &&
+        !overWindowBirdRing &&
+        !overWindowBird &&
+        hits.length === 0 &&
+        this.windowRoomRig &&
+        !this.windowRoomRig.isCurtainsClosed() &&
+        this.raycaster.intersectObject(this.windowRoomRig.napoleonHitProxy, false).length > 0,
+    );
+    this.windowRoomRig?.setNapoleonHovered(overNapoleon);
+
+    const overBookshelf = Boolean(
+      !overPlush &&
+        !overFrame &&
+        !overTroy &&
+        !overCurtain &&
+        !overOwl &&
+        !overMoon &&
+        !overNapoleon &&
+        !overWindowBirdRing &&
+        !overWindowBird &&
+        hits.length === 0 &&
+        this.windowRoomRig &&
+        this.raycaster.intersectObject(this.windowRoomRig.bookshelfHitProxy, false).length > 0,
+    );
+    this.windowRoomRig?.setBookshelfHovered(overBookshelf);
+
     const rightWindowHits =
       !overPlush &&
       !overFrame &&
@@ -3265,6 +3422,8 @@ export class BookScene {
       !overCurtain &&
       !overOwl &&
       !overMoon &&
+      !overNapoleon &&
+      !overBookshelf &&
       !overWindowBirdRing &&
       !overWindowBird &&
       hits.length === 0 &&
@@ -3295,7 +3454,10 @@ export class BookScene {
       overVinyl !== this.hoveringVinyl ||
       overCurtain !== this.hoveringCurtain ||
       overOwl !== this.hoveringOwl ||
+      overSanta !== this.hoveringSanta ||
       overMoon !== this.hoveringMoon ||
+      overNapoleon !== this.hoveringNapoleon ||
+      overBookshelf !== this.hoveringBookshelf ||
       overWindowBirdRing !== this.hoveringWindowBirdRing ||
       overWindowBird !== this.hoveringWindowBird ||
       overWindowBirdDirect !== this.hoveringWindowBirdDirect ||
@@ -3318,7 +3480,10 @@ export class BookScene {
       this.hoveringVinyl = overVinyl;
       this.hoveringCurtain = overCurtain;
       this.hoveringOwl = overOwl;
+      this.hoveringSanta = overSanta;
       this.hoveringMoon = overMoon;
+      this.hoveringNapoleon = overNapoleon;
+      this.hoveringBookshelf = overBookshelf;
       this.hoveringWindowBirdRing = overWindowBirdRing;
       this.hoveringWindowBird = overWindowBird;
       this.hoveringWindowBirdDirect = overWindowBirdDirect;
@@ -3334,7 +3499,10 @@ export class BookScene {
         overVinyl ||
         overCurtain ||
         overOwl ||
+        overSanta ||
         overMoon ||
+        overNapoleon ||
+        overBookshelf ||
         overWindowBirdRing ||
         overWindowBird ||
         overRightWindow
@@ -3370,6 +3538,16 @@ export class BookScene {
       this.windowRoomRig?.setStudioMode(this.activeCameraPreset === 'studio');
     }
 
+    const nextPixelRatio = resolveGraphicsQualityBudget(
+      this.graphicsQualityMode,
+      this.detectedTier,
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      this.maxHardwareAnisotropy,
+    ).pixelRatio;
+    if (Math.abs(this.renderer.getPixelRatio() - nextPixelRatio) > 0.01) {
+      this.renderer.setPixelRatio(nextPixelRatio);
+      this.windowRoomRig?.setPixelRatio(nextPixelRatio);
+    }
     this.camera.fov = computeResponsiveFov(aspect);
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
@@ -3593,22 +3771,11 @@ export class BookScene {
     if (this.windowRoomRig || this.troyRig || this.weatherRig || this.livingRig) {
       this.elapsedSec += dt;
       if (this.windowRoomRig) {
-        const shaderLambda = 5.4;
-        this.windowShaderParallaxCurrent.x = THREE.MathUtils.damp(
-          this.windowShaderParallaxCurrent.x,
-          this.windowShaderParallaxTarget.x,
-          shaderLambda,
-          dt,
-        );
-        this.windowShaderParallaxCurrent.y = THREE.MathUtils.damp(
-          this.windowShaderParallaxCurrent.y,
-          this.windowShaderParallaxTarget.y,
-          shaderLambda,
-          dt,
-        );
+        this.windowShaderParallaxCurrent.x = 0;
+        this.windowShaderParallaxCurrent.y = 0;
         this.windowRoomRig.setWindowParallax(
-          this.windowShaderParallaxCurrent.x,
-          this.windowShaderParallaxCurrent.y,
+          0,
+          0,
           this.activeCameraPreset === 'window-right',
         );
         this.windowRoomRig.setOwlCameraPosition(
@@ -3810,6 +3977,8 @@ export class BookScene {
     window.clearTimeout(this.frameId);
 
     window.removeEventListener('resize', this.boundResize);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.boundVisibilityChange);
     }

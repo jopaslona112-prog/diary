@@ -896,6 +896,194 @@ export class PaperAudioSynth {
     return true;
   }
 
+  /**
+   * Plays a playful, glass-muffled miniature brass fanfare or cardboard thump when clicking
+   * Napoleon in the apartment window across the winter courtyard.
+   */
+  public playNapoleonEasterEgg(kind: 'salute' | 'peek-hide' | 'spin' | 'quote'): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const trigger = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime;
+      const out = this.getOutputNode(activeCtx);
+
+      // Warm window-glass lowpass so the Easter egg sounds authentically across the courtyard
+      const lp = activeCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(kind === 'peek-hide' ? 680 : 1280, now);
+      lp.connect(out);
+
+      const notes =
+        kind === 'salute'
+          ? [392.0, 523.25, 659.25, 783.99] // Crisp miniature French bugle triad
+          : kind === 'peek-hide'
+            ? [293.66, 220.0, 329.63] // Playful duck-and-peek boop
+            : kind === 'spin'
+              ? [440.0, 554.37, 659.25, 880.0] // Twirl sparkle
+              : [349.23, 440.0, 523.25]; // Regal warm chord
+
+      notes.forEach((freq, idx) => {
+        const step = kind === 'salute' ? 0.085 : 0.1;
+        const t0 = now + idx * step;
+        const dur = idx === notes.length - 1 ? 0.34 : 0.14;
+        const osc = activeCtx.createOscillator();
+        osc.type = kind === 'peek-hide' ? 'triangle' : 'sawtooth';
+        osc.frequency.setValueAtTime(freq, t0);
+
+        const gain = activeCtx.createGain();
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(kind === 'peek-hide' ? 0.07 : 0.045, t0 + 0.016);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+        osc.connect(gain);
+        gain.connect(lp);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.03);
+      });
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => trigger(ctx)).catch(() => {});
+    } else {
+      trigger(ctx);
+    }
+    return true;
+  }
+
+  /**
+   * Plays a warm walnut wood knock followed by a delicate sparkling fairy-light chime
+   * when clicking the studio bookshelf Easter egg.
+   */
+  public playBookshelfEasterEgg(
+    mode: 'cozy-twinkle' | 'golden-wave' | 'starlight' | 'candle-calm',
+  ): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const trigger = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime;
+      const out = this.getOutputNode(activeCtx);
+
+      // 1. Soft wooden book-slide tap
+      const knockOsc = activeCtx.createOscillator();
+      knockOsc.type = 'sine';
+      knockOsc.frequency.setValueAtTime(165, now);
+      knockOsc.frequency.exponentialRampToValueAtTime(72, now + 0.09);
+      const knockGain = activeCtx.createGain();
+      knockGain.gain.setValueAtTime(0.0001, now);
+      knockGain.gain.linearRampToValueAtTime(0.11, now + 0.008);
+      knockGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+      knockOsc.connect(knockGain);
+      knockGain.connect(out);
+      knockOsc.start(now);
+      knockOsc.stop(now + 0.12);
+
+      // 2. Delicate fairy-light sparkle arpeggio tuned to the new garland pattern
+      const chords: Record<typeof mode, number[]> = {
+        'cozy-twinkle': [523.25, 659.25, 783.99],
+        'golden-wave': [587.33, 739.99, 880.0, 1174.66],
+        starlight: [659.25, 987.77, 1318.51, 1567.98],
+        'candle-calm': [440.0, 523.25, 659.25],
+      };
+      const notes = chords[mode] ?? chords['cozy-twinkle'];
+      notes.forEach((freq, idx) => {
+        const t0 = now + 0.04 + idx * 0.068;
+        const dur = 0.36;
+        const osc = activeCtx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t0);
+        const gain = activeCtx.createGain();
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(0.052, t0 + 0.014);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain);
+        gain.connect(out);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.03);
+      });
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => trigger(ctx)).catch(() => {});
+    } else {
+      trigger(ctx);
+    }
+    return true;
+  }
+
+  /**
+   * Plays a sparkling, window-muffled winter sleigh-bells & celesta chime
+   * when clicking Santa Claus & his reindeer gliding across the twilight sky.
+   */
+  public playSantaSleighBells(): boolean {
+    if (!this.enabled) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const trigger = (activeCtx: AudioContext) => {
+      if (!this.enabled || activeCtx !== this.ctx) return;
+      const now = activeCtx.currentTime + 0.008;
+      const out = this.getOutputNode(activeCtx);
+
+      // Gentle frosted-glass filter so the sleigh bells float from outside the winter window
+      const lp = activeCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(3400, now);
+      lp.connect(out);
+
+      // 1. Shimmering metallic sleigh-bell jingle bursts
+      const jingleOffsets = [0, 0.11, 0.22, 0.36, 0.50];
+      jingleOffsets.forEach((offset, idx) => {
+        const t0 = now + offset;
+        const dur = idx === jingleOffsets.length - 1 ? 0.42 : 0.18;
+        const bellFreqs = [2637.02, 3135.96, 3951.07]; // E7, G7, B7 shimmering bell cluster
+        bellFreqs.forEach((hz, bIdx) => {
+          const osc = activeCtx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(hz * (1 + (idx % 2) * 0.015), t0);
+          const gain = activeCtx.createGain();
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.linearRampToValueAtTime(0.022 / (bIdx + 1), t0 + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+          osc.connect(gain);
+          gain.connect(lp);
+          osc.start(t0);
+          osc.stop(t0 + dur + 0.02);
+        });
+      });
+
+      // 2. Warm festive celesta arpeggio ("magic winter flight")
+      const notes = [659.25, 783.99, 987.77, 1318.51];
+      notes.forEach((hz, idx) => {
+        const t0 = now + 0.05 + idx * 0.085;
+        const dur = 0.46;
+        const osc = activeCtx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(hz, t0);
+        const gain = activeCtx.createGain();
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(0.044, t0 + 0.016);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain);
+        gain.connect(lp);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.03);
+      });
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => trigger(ctx)).catch(() => {});
+    } else {
+      trigger(ctx);
+    }
+    return true;
+  }
+
   public dispose(): void {
     this.paperBuffers = [];
     this.coverBuffers = [];
